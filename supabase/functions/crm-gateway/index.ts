@@ -1,0 +1,195 @@
+// ════════════════════════════════════════════════════════════════════
+// Supabase Edge Function: crm-gateway
+// Gateway seguro entre o navegador e o n8n/Evolution API.
+//
+//   navegador ──JWT──▶ crm-gateway ──HMAC──▶ n8n (/webhook/crm/*) ──▶ Evolution API
+//
+// Responsabilidades: autenticação, autorização por organização/permissão,
+// validação de payload, rate limit, idempotência, timeout, rastreamento,
+// registro de falhas. Segredos ficam em `supabase secrets` — nunca no frontend.
+//
+// Status: CONTRATO PROPOSTO. Os webhooks /webhook/crm/* ainda precisam ser
+// criados no n8n (ver docs/API_CONTRACTS.md). Não publicar antes de testar.
+// ════════════════════════════════════════════════════════════════════
+import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
+
+const N8N_BASE_URL = Deno.env.get("N8N_BASE_URL") ?? "";
+const N8N_WEBHOOK_SECRET = Deno.env.get("N8N_WEBHOOK_SECRET") ?? "";
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
+const ALLOWED_ORIGINS = (Deno.env.get("ALLOWED_ORIGINS") ?? "").split(",").filter(Boolean);
+const TIMEOUT_MS = 12_000;
+
+type Json = Record<string, unknown>;
+
+// Ação → permissão exigida, rota no n8n e validador de payload
+const ACTIONS: Record<string, { permission: string; path: string; rate: number; validate: (p: Json) => string | null }> = {
+  "send-message": { permission: "inbox.reply", path: "send-message", rate: 60, validate: (p) => (isUuid(p.conversation_id) && isUuid(p.client_message_id) && typeof p.content === "string" && p.content.length > 0 && p.content.length <= 4096 ? null : "payload inválido") },
+  "send-media": { permission: "inbox.reply", path: "send-media", rate: 30, validate: (p) => (isUuid(p.conversation_id) && isUuid(p.client_message_id) && typeof p.media === "object" ? null : "payload inválido") },
+  "mark-as-read": { permission: "inbox.view", path: "mark-as-read", rate: 120, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
+  takeover: { permission: "inbox.takeover", path: "takeover", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
+  "release-ai": { permission: "inbox.takeover", path: "release-ai", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
+  transfer: { permission: "inbox.transfer", path: "transfer", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
+  assign: { permission: "inbox.transfer", path: "assign", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
+  "close-conversation": { permission: "inbox.reply", path: "close-conversation", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
+  "reopen-conversation": { permission: "inbox.reply", path: "reopen-conversation", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
+  "create-lead": { permission: "contacts.edit", path: "create-lead", rate: 30, validate: (p) => (typeof p.name === "string" && typeof p.phone === "string" ? null : "payload inválido") },
+  "update-lead": { permission: "contacts.edit", path: "update-lead", rate: 60, validate: (p) => (isUuid(p.contact_id) ? null : "contact_id inválido") },
+  "update-stage": { permission: "crm.edit", path: "update-stage", rate: 60, validate: (p) => (isUuid(p.opportunity_id) && isUuid(p.stage_id) ? null : "payload inválido") },
+  "register-conversion": { permission: "crm.edit", path: "register-conversion", rate: 20, validate: (p) => (isUuid(p.opportunity_id) ? null : "opportunity_id inválido") },
+  "schedule-followup": { permission: "followups.manage", path: "schedule-followup", rate: 30, validate: (p) => (isUuid(p.contact_id) && typeof p.scheduled_at === "string" ? null : "payload inválido") },
+  "cancel-followup": { permission: "followups.manage", path: "cancel-followup", rate: 30, validate: (p) => (isUuid(p.followup_id) ? null : "followup_id inválido") },
+  "pause-followup": { permission: "followups.manage", path: "pause-followup", rate: 30, validate: (p) => (isUuid(p.followup_id) ? null : "followup_id inválido") },
+  "reschedule-followup": { permission: "followups.manage", path: "reschedule-followup", rate: 30, validate: (p) => (isUuid(p.followup_id) ? null : "followup_id inválido") },
+  "summarize-conversation": { permission: "inbox.view", path: "summarize-conversation", rate: 10, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
+  "update-agent-status": { permission: "agents.manage", path: "update-agent-status", rate: 10, validate: (p) => (isUuid(p.agent_id) ? null : "agent_id inválido") },
+  "check-connection": { permission: "integrations.view", path: "check-connection", rate: 10, validate: () => null },
+  "sync-contact": { permission: "contacts.edit", path: "sync-contact", rate: 20, validate: (p) => (isUuid(p.contact_id) ? null : "contact_id inválido") },
+};
+
+function isUuid(v: unknown): v is string {
+  return typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
+}
+
+function cors(origin: string | null) {
+  const allow = origin && ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0] ?? "";
+  return {
+    "Access-Control-Allow-Origin": allow,
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-trace-id",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    Vary: "Origin",
+  };
+}
+
+function reply(status: number, body: Json, headers: Record<string, string>) {
+  return new Response(JSON.stringify(body), { status, headers: { ...headers, "Content-Type": "application/json" } });
+}
+const ok = (data: unknown, h: Record<string, string>) => reply(200, { success: true, data, error: null }, h);
+const fail = (status: number, code: string, message: string, trace_id: string, h: Record<string, string>) =>
+  reply(status, { success: false, data: null, error: { code, message, trace_id } }, h);
+
+async function hmac(body: string): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(N8N_WEBHOOK_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function rateLimited(admin: SupabaseClient, userId: string, action: string, limit: number): Promise<boolean> {
+  const window = new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
+  const { data } = await admin.rpc("crm_rate_hit", { p_user: userId, p_action: action, p_window: window });
+  return typeof data === "number" && data > limit;
+}
+
+async function audit(admin: SupabaseClient, row: Json) {
+  await admin.from("crm_auditoria").insert(row);
+}
+
+Deno.serve(async (req) => {
+  const h = cors(req.headers.get("origin"));
+  if (req.method === "OPTIONS") return new Response(null, { headers: h });
+  const trace = req.headers.get("x-trace-id") ?? crypto.randomUUID();
+  if (req.method !== "POST") return fail(405, "METHOD_NOT_ALLOWED", "Método não permitido.", trace, h);
+
+  // 1. Autenticação — identidade vem do JWT, nunca do corpo da requisição
+  const auth = req.headers.get("Authorization") ?? "";
+  const userClient = createClient(SUPABASE_URL, ANON_KEY, { global: { headers: { Authorization: auth } } });
+  const { data: u } = await userClient.auth.getUser();
+  if (!u?.user) return fail(401, "UNAUTHENTICATED", "Sessão inválida ou expirada.", trace, h);
+  const admin = createClient(SUPABASE_URL, SERVICE_ROLE);
+
+  // 2. Validação do envelope
+  let body: { action?: string; organization_id?: string; payload?: Json };
+  try {
+    body = await req.json();
+  } catch {
+    return fail(400, "INVALID_JSON", "Corpo inválido.", trace, h);
+  }
+  const spec = body.action ? ACTIONS[body.action] : undefined;
+  if (!spec) return fail(400, "UNKNOWN_ACTION", "Ação desconhecida.", trace, h);
+  if (!isUuid(body.organization_id)) return fail(400, "INVALID_ORG", "Organização inválida.", trace, h);
+  const payload = body.payload ?? {};
+  const invalid = spec.validate(payload);
+  if (invalid) return fail(422, "INVALID_PAYLOAD", invalid, trace, h);
+
+  // 3. Autorização — executada COMO o usuário (RLS + has_permission)
+  const { data: allowed } = await userClient.rpc("has_permission", { p_org: body.organization_id, p_permission: spec.permission });
+  if (!allowed) {
+    await audit(admin, { organization_id: body.organization_id, user_id: u.user.id, action: body.action, entity: "gateway", result: "denied", trace_id: trace });
+    return fail(403, "FORBIDDEN", "Você não tem permissão para esta ação.", trace, h);
+  }
+
+  // 4. Rate limit
+  if (await rateLimited(admin, u.user.id, body.action!, spec.rate)) return fail(429, "RATE_LIMITED", "Muitas solicitações. Aguarde um instante.", trace, h);
+
+  // 5. Resolução de contexto no servidor (não confiar no navegador)
+  let context: Json = {};
+  if (isUuid(payload.conversation_id)) {
+    // Lida como o usuário: se o RLS não permitir, a conversa "não existe".
+    const { data: conv } = await userClient
+      .from("crm_conversas")
+      .select("id, organization_id, contact_id, connection_id, handling_mode, assigned_user_id, status, handling_version, contact:crm_contatos(phone), connection:crm_conexoes(instance_name)")
+      .eq("id", payload.conversation_id)
+      .eq("organization_id", body.organization_id)
+      .maybeSingle();
+    if (!conv) return fail(404, "NOT_FOUND", "Conversa não encontrada.", trace, h);
+    if ((body.action === "send-message" || body.action === "send-media") && conv.handling_mode === "ai") {
+      return fail(409, "AI_ACTIVE", "A IA está ativa nesta conversa. Assuma o atendimento antes de responder.", trace, h);
+    }
+    context = { conversation: conv };
+  }
+
+  // 6. Operações de estado transacionais são feitas no banco ANTES do n8n
+  if (body.action === "takeover" || body.action === "release-ai") {
+    const fn = body.action === "takeover" ? "crm_takeover" : "crm_release_ai";
+    const { error } = await userClient.rpc(fn, { p_conversation: payload.conversation_id, p_trace: trace });
+    if (error) return fail(409, error.message.includes("NO_AGENT") ? "NO_AGENT" : "STATE_CONFLICT", "Não foi possível alterar o atendimento.", trace, h);
+  }
+
+  // 7. Idempotência de envio: client_message_id único por organização
+  if ((body.action === "send-message" || body.action === "send-media") && isUuid(payload.client_message_id)) {
+    const { data: existing } = await admin
+      .from("crm_mensagens")
+      .select("id, external_message_id, status")
+      .eq("organization_id", body.organization_id)
+      .eq("client_message_id", payload.client_message_id)
+      .maybeSingle();
+    if (existing) return ok({ message_id: existing.id, external_message_id: existing.external_message_id, status: existing.status }, h);
+  }
+
+  // 8. Encaminha ao n8n com assinatura HMAC e timeout. Sem retentativa automática
+  //    para ações que enviam mensagens (evita duplicidade).
+  if (!N8N_BASE_URL || !N8N_WEBHOOK_SECRET) return fail(503, "NOT_CONFIGURED", "Integração com o n8n não configurada.", trace, h);
+  const out = JSON.stringify({ action: body.action, organization_id: body.organization_id, user_id: u.user.id, trace_id: trace, payload, context, sent_at: new Date().toISOString() });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(`${N8N_BASE_URL.replace(/\/$/, "")}/webhook/crm/${spec.path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        // Autenticação nativa do nó Webhook do n8n (Header Auth) — nada a configurar no servidor do n8n.
+        "X-Metrica-Token": N8N_WEBHOOK_SECRET,
+        // Assinatura do corpo, para quem quiser validar integridade além do token.
+        "X-Metrica-Signature": await hmac(out),
+        "X-Trace-Id": trace,
+      },
+      body: out,
+      signal: controller.signal,
+    });
+    const json = (await res.json().catch(() => null)) as { success?: boolean; data?: unknown; error?: { code: string; message: string } } | null;
+    if (!res.ok || !json?.success) {
+      await audit(admin, { organization_id: body.organization_id, user_id: u.user.id, action: body.action, entity: "gateway", result: "error", trace_id: trace, after_state: { status: res.status, error: json?.error ?? null } });
+      return fail(502, json?.error?.code ?? "UPSTREAM_ERROR", json?.error?.message ?? "Falha ao processar no servidor de automações.", trace, h);
+    }
+    return ok(json.data ?? null, h);
+  } catch (e) {
+    const timeout = (e as Error).name === "AbortError";
+    await audit(admin, { organization_id: body.organization_id, user_id: u.user.id, action: body.action, entity: "gateway", result: "error", trace_id: trace, after_state: { timeout } });
+    // Timeout: o envio pode ter ocorrido. O cliente NÃO deve reenviar com outro client_message_id
+    // sem antes consultar o status (o Realtime atualizará a mensagem quando o n8n confirmar).
+    return fail(504, timeout ? "TIMEOUT" : "UPSTREAM_UNREACHABLE", timeout ? "O servidor demorou para responder. Verifique o status antes de reenviar." : "Servidor de automações indisponível.", trace, h);
+  } finally {
+    clearTimeout(timer);
+  }
+});

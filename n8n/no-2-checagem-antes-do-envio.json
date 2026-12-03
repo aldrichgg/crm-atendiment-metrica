@@ -1,0 +1,110 @@
+{
+  "nodes": [
+    {
+      "id": "0cdec7a8-c800-488b-931a-2795e88f6cfd",
+      "name": "CRM: IA pode responder?",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        0
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "SUHVOL0JrIHysDnx",
+          "name": "Supabase Sao Matheus"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "__SUPABASE_URL__/rest/v1/rpc/crm_can_auto_reply_by_instance",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ p_instance: $('PARSE').item.json.body.instance, p_phone: $('SET_VARIAVEIS').item.json.user.number }) }}",
+        "options": {
+          "timeout": 5000,
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "3b5de312-6ac4-4c71-9dd0-dd456500f420",
+      "name": "CRM: IA liberada?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "9f3cd49c-ece1-4b02-9faa-7b0fff553ade",
+              "leftValue": "={{ $json.data === 'false' ? false : true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0d71ab82-7fa2-4539-919e-9ac0d7493e62",
+      "name": "CRM: restaurar dados",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        -60
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Devolve o item original do LOOP_SLIT (o \"Enviar texto\" lê $json.output dele).\nreturn { json: $('LOOP_SLIT').item.json };"
+      }
+    }
+  ],
+  "connections": {
+    "CRM: IA pode responder?": {
+      "main": [
+        [
+          {
+            "node": "CRM: IA liberada?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM: IA liberada?": {
+      "main": [
+        [
+          {
+            "node": "CRM: restaurar dados",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  }
+}

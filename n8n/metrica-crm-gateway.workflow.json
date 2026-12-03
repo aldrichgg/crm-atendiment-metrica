@@ -1,0 +1,508 @@
+{
+  "name": "Metrica CRM — Gateway",
+  "nodes": [
+    {
+      "id": "3ddd51f7-7840-48ab-872a-47e5f8686315",
+      "name": "Nota 0",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -420,
+        -260
+      ],
+      "parameters": {
+        "content": "## Metrica CRM — Gateway\nWebhooks chamados **somente** pela Edge Function `crm-gateway` (assinatura HMAC).\nNão altera os workflows existentes da São Matheus.\n\n**Antes de ativar:**\n1. Substituir __SUPABASE_URL__ (URL do projeto Supabase)\n2. Nos 3 Webhooks: credencial Header Auth \"X-Metrica-Token\" (= N8N_WEBHOOK_SECRET da Edge Function)\n3. Credenciais Supabase/Evolution já apontam para as existentes\n4. Testar (docs/N8N_SETUP.md)",
+        "width": 460,
+        "height": 300
+      }
+    },
+    {
+      "id": "7bb775b4-fd27-4900-8ec4-44a7ce59e5a1",
+      "name": "Webhook send-message",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "webhookId": "0d884083-d02d-4ae4-9c7d-852e4d37fd33",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "__TOKEN_CREDENTIAL_ID__",
+          "name": "Metrica CRM Gateway (X-Metrica-Token)"
+        }
+      },
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "crm/send-message",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "2ac3aa6b-80c4-481e-a02b-b56ca83fc3ab",
+      "name": "Preparar mensagem (CRM)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        -100
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "SUHVOL0JrIHysDnx",
+          "name": "Supabase Sao Matheus"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "__SUPABASE_URL__/rest/v1/rpc/crm_outbound_prepare",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ p_org: $json.body.organization_id, p_conversation: $json.body.payload.conversation_id, p_user: $json.body.user_id, p_client_message_id: $json.body.payload.client_message_id, p_type: $json.body.payload.message_type || 'text', p_content: $json.body.payload.content || '', p_quoted: $json.body.payload.quoted_message_id || null }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    },
+    {
+      "id": "20a4a3fa-e826-4f2b-9f99-526574fda368",
+      "name": "Decidir envio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -100
+      ],
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst req = $('Webhook send-message').first().json.body;\nif (!r.ok) {\n  return [{ json: { send: false, response: { success: false, data: null, error: { code: r.code, message: r.code === 'AI_ACTIVE' ? 'A IA está ativa nesta conversa.' : 'Não foi possível enviar a mensagem.' } } } }];\n}\nif (r.already) {\n  // Idempotência: mesmo client_message_id já processado\n  return [{ json: { send: false, response: { success: true, data: { message_id: r.message_id, external_message_id: r.external_message_id, status: r.status }, error: null } } }];\n}\nreturn [{ json: { send: true, message_id: r.message_id, phone: r.phone, instance: r.instance, text: req.payload.content } }];"
+      }
+    },
+    {
+      "id": "77a6d33d-9df9-44d2-b4b9-178bc3ed4fa7",
+      "name": "Enviar agora?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "708ec605-aa9f-4d71-a292-16bc2492634a",
+              "leftValue": "={{ $json.send }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "67f95915-bf62-4370-bebc-18fda44d223f",
+      "name": "Enviar pela Evolution API",
+      "type": "n8n-nodes-evolution-api.evolutionApi",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        -200
+      ],
+      "credentials": {
+        "evolutionApi": {
+          "id": "a7d61FMB9l9ysWtr",
+          "name": "Evolution account"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "messages-api",
+        "instanceName": "={{ $json.instance }}",
+        "remoteJid": "={{ $json.phone }}",
+        "messageText": "={{ $json.text }}",
+        "options_message": {}
+      }
+    },
+    {
+      "id": "5c310aa5-fd86-4928-93f9-4c7cf2d1ac95",
+      "name": "Interpretar retorno",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -200
+      ],
+      "parameters": {
+        "jsCode": "// O nó Evolution responde { success, data: { key: { id } } } (confirmado no workflow da São Matheus).\nconst prep = $('Decidir envio').first().json;\nconst r = $input.first().json;\nconst ext = r?.key?.id ?? r?.data?.key?.id ?? null;\nconst err = r?.error ? (r.error.message ?? JSON.stringify(r.error)) : (ext ? null : 'Resposta sem id da Evolution API');\nreturn [{ json: { p_message_id: prep.message_id, p_external_id: ext, p_ok: !err, p_error: err ? String(err).slice(0, 500) : null } }];"
+      }
+    },
+    {
+      "id": "e24ade88-6a7e-4be5-9125-13644bde9811",
+      "name": "Registrar resultado (CRM)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        -200
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "SUHVOL0JrIHysDnx",
+          "name": "Supabase Sao Matheus"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "__SUPABASE_URL__/rest/v1/rpc/crm_outbound_result",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    },
+    {
+      "id": "ad96f4ee-ed89-49c3-89cd-854ff44e0e77",
+      "name": "Responder envio",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        -200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: $json.status !== 'failed', data: $json.status !== 'failed' ? $json : null, error: $json.status === 'failed' ? { code: 'MESSAGE_SEND_FAILED', message: 'Não foi possível enviar a mensagem.' } : null }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "efdc067e-2d50-4197-94a1-9d45fed5148b",
+      "name": "Responder (sem envio)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.response) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "dbeb4b10-ae69-44f3-a755-da71f8611c3f",
+      "name": "Webhook takeover",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        440,
+        420
+      ],
+      "webhookId": "b1018a5a-dcfe-48d1-aab4-7b6c7c677624",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "__TOKEN_CREDENTIAL_ID__",
+          "name": "Metrica CRM Gateway (X-Metrica-Token)"
+        }
+      },
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "crm/takeover",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "1fe3b8ca-b16f-4bf4-9e51-746f7dcad829",
+      "name": "Sincronizar contatos_agente → off (OFF_AGENT)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        420
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "SUHVOL0JrIHysDnx",
+          "name": "Supabase Sao Matheus"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "__SUPABASE_URL__/rest/v1/rpc/crm_sync_legacy_agent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ p_conversation: $json.body.payload.conversation_id, p_agente: 'off' }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    },
+    {
+      "id": "8d001495-f363-4f04-932f-60218f797e51",
+      "name": "Responder takeover",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        420
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: $json.ok === true, data: $json, error: $json.ok ? null : { code: $json.code || 'SYNC_FAILED', message: 'Não foi possível sincronizar o controle da IA.' } }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "ef28f3c5-aad0-4cf5-8a3e-867737d03927",
+      "name": "Webhook release-ai",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        440,
+        720
+      ],
+      "webhookId": "de1de17f-4702-4c8f-8936-783f83ba3ea1",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "__TOKEN_CREDENTIAL_ID__",
+          "name": "Metrica CRM Gateway (X-Metrica-Token)"
+        }
+      },
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "crm/release-ai",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "2753fe67-817c-40a2-a66a-bc8eee059c23",
+      "name": "Sincronizar contatos_agente → recepcionista (ON_AGENT)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        720
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "SUHVOL0JrIHysDnx",
+          "name": "Supabase Sao Matheus"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "__SUPABASE_URL__/rest/v1/rpc/crm_sync_legacy_agent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ p_conversation: $json.body.payload.conversation_id, p_agente: 'recepcionista' }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    },
+    {
+      "id": "7df606c3-4560-4914-baf0-19e34140c2e4",
+      "name": "Responder release-ai",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        720
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: $json.ok === true, data: $json, error: $json.ok ? null : { code: $json.code || 'SYNC_FAILED', message: 'Não foi possível sincronizar o controle da IA.' } }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "2e2e0617-8c3d-4e74-ba0c-b939f57229d2",
+      "name": "Nota 16",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        380
+      ],
+      "parameters": {
+        "content": "### takeover / release-ai\nO estado do atendimento já foi alterado no banco pela Edge Function (crm_takeover / crm_release_ai, com trava de concorrência).\nAqui só replicamos a mesma lógica dos nós **OFF_AGENT / ON_AGENT** em `contatos_agente.agente`, que é o que o workflow do Agente SDR consulta.",
+        "width": 420,
+        "height": 200
+      }
+    }
+  ],
+  "connections": {
+    "Webhook send-message": {
+      "main": [
+        [
+          {
+            "node": "Preparar mensagem (CRM)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar mensagem (CRM)": {
+      "main": [
+        [
+          {
+            "node": "Decidir envio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decidir envio": {
+      "main": [
+        [
+          {
+            "node": "Enviar agora?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar agora?": {
+      "main": [
+        [
+          {
+            "node": "Enviar pela Evolution API",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder (sem envio)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar pela Evolution API": {
+      "main": [
+        [
+          {
+            "node": "Interpretar retorno",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Interpretar retorno": {
+      "main": [
+        [
+          {
+            "node": "Registrar resultado (CRM)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registrar resultado (CRM)": {
+      "main": [
+        [
+          {
+            "node": "Responder envio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook takeover": {
+      "main": [
+        [
+          {
+            "node": "Sincronizar contatos_agente → off (OFF_AGENT)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sincronizar contatos_agente → off (OFF_AGENT)": {
+      "main": [
+        [
+          {
+            "node": "Responder takeover",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook release-ai": {
+      "main": [
+        [
+          {
+            "node": "Sincronizar contatos_agente → recepcionista (ON_AGENT)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sincronizar contatos_agente → recepcionista (ON_AGENT)": {
+      "main": [
+        [
+          {
+            "node": "Responder release-ai",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none"
+  },
+  "tags": [],
+  "pinData": {}
+}

@@ -1,0 +1,284 @@
+/**
+ * Repositório LIVE — Supabase (leitura com RLS) + crm-gateway (comandos).
+ *
+ * Leitura das entidades e comandos de atendimento mapeados para o schema de
+ * supabase/migrations. Métodos ainda não ligados lançam NOT_IMPLEMENTED — a
+ * interface exibe o erro em vez de simular (docs/DEPLOYMENT.md).
+ */
+import { GatewayError } from "@/types/api";
+import type { Connection, Contact, Conversation, Message, Organization, Profile, RoleKey } from "@/types/domain";
+import type { CrmRepository, Ctx, ConversationView } from "../repository";
+import { computeDashboard } from "../analytics";
+import { callGateway } from "./gateway";
+import { supabase } from "./supabase-client";
+
+const notImplemented = (what: string) => () => {
+  throw new GatewayError("NOT_IMPLEMENTED", `${what} ainda não está disponível no ambiente real.`);
+};
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function q<T = any>(p: PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T> {
+  const { data, error } = await p;
+  if (error) throw new GatewayError("DB_ERROR", error.message);
+  return data as T;
+}
+
+const db = () => supabase();
+const org = (ctx: Ctx) => ctx.orgId;
+
+export const liveRepository: CrmRepository = {
+  mode: "live",
+
+  async listMyOrganizations(userId) {
+    const rows = await q<{ role: string; organizations: object }[]>(
+      db().from("organization_members").select("role, organizations(*)").eq("user_id", userId).eq("active", true),
+    );
+    return rows.map((r) => ({ ...(r.organizations as Organization), role: r.role as RoleKey }));
+  },
+  async getProfile(userId) {
+    return q(db().from("profiles").select("*").eq("id", userId).single());
+  },
+
+  async listTeam(ctx) {
+    return q(db().from("v_team_members").select("*").eq("organization_id", org(ctx)));
+  },
+  async listDepartments(ctx) {
+    return q(db().from("crm_departamentos").select("*").eq("organization_id", org(ctx)));
+  },
+  async listTags(ctx) {
+    return q(db().from("crm_tags").select("*").eq("organization_id", org(ctx)).order("name"));
+  },
+  async listConnections(ctx) {
+    return q(db().from("crm_conexoes").select("*").eq("organization_id", org(ctx)));
+  },
+  async listQuickReplies(ctx) {
+    return q(db().from("crm_respostas_rapidas").select("*").eq("organization_id", org(ctx)));
+  },
+  async listIntegrations(ctx) {
+    return q(db().from("crm_integracoes").select("key,name,description,category,status,last_checked_at,note").eq("organization_id", org(ctx)));
+  },
+
+  async listConversations(ctx, f) {
+    let query = db().from("crm_conversas").select("*, contact:crm_contatos(*)").eq("organization_id", org(ctx)).limit(200);
+    if (f.tab === "resolved") query = query.eq("status", "resolved");
+    else query = query.neq("status", "resolved");
+    if (f.tab === "mine") query = query.eq("assigned_user_id", ctx.userId);
+    if (f.tab === "ai") query = query.eq("handling_mode", "ai");
+    if (f.tab === "waiting") query = query.eq("status", "waiting");
+    if (f.tab === "unassigned") query = query.is("assigned_user_id", null).neq("handling_mode", "ai");
+    if (f.departmentId) query = query.eq("department_id", f.departmentId);
+    if (f.assigneeId) query = query.eq("assigned_user_id", f.assigneeId);
+    if (f.priority) query = query.eq("priority", f.priority);
+    if (f.unreadOnly) query = query.gt("unread_count", 0);
+    query = query.order("last_message_at", { ascending: f.sort === "oldest" });
+    const items = await q<ConversationView[]>(query);
+    const counts = await q<Record<string, number>>(db().rpc("crm_inbox_counts", { p_org: org(ctx) }));
+    return { items, counts: counts as never };
+  },
+  async getConversation(ctx, id) {
+    return q(db().from("crm_conversas").select("*, contact:crm_contatos(*)").eq("organization_id", org(ctx)).eq("id", id).single());
+  },
+  async listMessages(ctx, conversationId, { before, limit }) {
+    let query = db().from("crm_mensagens").select("*").eq("organization_id", org(ctx)).eq("conversation_id", conversationId).order("created_at", { ascending: false }).limit(limit + 1);
+    if (before) query = query.lt("created_at", before);
+    const rows = await q<Message[]>(query);
+    return { items: rows.slice(0, limit).reverse(), hasMore: rows.length > limit };
+  },
+  async sendMessage(ctx, input) {
+    const action = input.message_type === "text" ? "send-message" : "send-media";
+    return callGateway<Message>(action, { ...input }, org(ctx));
+  },
+  async addInternalNote(ctx, conversationId, content) {
+    // Notas internas são gravadas apenas no banco — nunca passam pelo WhatsApp.
+    return q(db().rpc("crm_add_internal_note", { p_org: org(ctx), p_conversation: conversationId, p_content: content }));
+  },
+  async markAsRead(ctx, conversationId) {
+    await callGateway("mark-as-read", { conversation_id: conversationId }, org(ctx));
+  },
+  async takeover(ctx, conversationId) {
+    await callGateway("takeover", { conversation_id: conversationId }, org(ctx));
+  },
+  async releaseToAi(ctx, conversationId) {
+    await callGateway("release-ai", { conversation_id: conversationId }, org(ctx));
+  },
+  async transfer(ctx, conversationId, target) {
+    await callGateway("transfer", { conversation_id: conversationId, target_user_id: target.userId ?? null, target_department_id: target.departmentId ?? null }, org(ctx));
+  },
+  async setPriority(ctx, conversationId, priority) {
+    await q(db().from("crm_conversas").update({ priority }).eq("organization_id", org(ctx)).eq("id", conversationId));
+  },
+  async closeConversation(ctx, conversationId) {
+    await callGateway("close-conversation", { conversation_id: conversationId }, org(ctx));
+  },
+  async reopenConversation(ctx, conversationId) {
+    await callGateway("reopen-conversation", { conversation_id: conversationId }, org(ctx));
+  },
+  toggleMute: notImplemented("Silenciar conversa"),
+
+  async listContacts(ctx, cq) {
+    let query = db().from("crm_contatos").select("*", { count: "exact" }).eq("organization_id", org(ctx));
+    if (cq.search) query = query.or(`name.ilike.%${cq.search}%,phone.ilike.%${cq.search.replace(/\D/g, "")}%,email.ilike.%${cq.search}%`);
+    if (cq.assigneeId) query = cq.assigneeId === "none" ? query.is("assigned_user_id", null) : query.eq("assigned_user_id", cq.assigneeId);
+    if (cq.aiStatus) query = query.eq("ai_enabled", cq.aiStatus === "on");
+    query = query.order(cq.sort.field, { ascending: cq.sort.dir === "asc" }).range((cq.page - 1) * cq.pageSize, cq.page * cq.pageSize - 1);
+    const { data, error, count } = await query;
+    if (error) throw new GatewayError("DB_ERROR", error.message);
+    return { items: (data ?? []) as Contact[], total: count ?? 0 };
+  },
+  async getContact(ctx, id) {
+    return q(db().from("crm_contatos").select("*").eq("organization_id", org(ctx)).eq("id", id).single());
+  },
+  async createContact(ctx, input) {
+    return callGateway("create-lead", input as never, org(ctx));
+  },
+  async updateContact(ctx, id, patch) {
+    return callGateway("update-lead", { contact_id: id, patch }, org(ctx));
+  },
+  mergeContacts: notImplemented("Mesclagem de contatos"),
+  async listNotes(ctx, contactId) {
+    return q(db().from("crm_notas").select("*, author:profiles(full_name)").eq("organization_id", org(ctx)).eq("contact_id", contactId).order("created_at", { ascending: false }));
+  },
+  async addNote(ctx, contactId, content) {
+    await q(db().from("crm_notas").insert({ organization_id: org(ctx), contact_id: contactId, content }));
+  },
+  async listActivities(ctx, f) {
+    let query = db().from("crm_atividades").select("*").eq("organization_id", org(ctx)).order("created_at", { ascending: false }).limit(f.limit ?? 50);
+    if (f.contactId) query = query.eq("contact_id", f.contactId);
+    if (f.opportunityId) query = query.eq("opportunity_id", f.opportunityId);
+    return q(query);
+  },
+  async listContactConversations(ctx, contactId) {
+    return q<Conversation[]>(db().from("crm_conversas").select("*").eq("organization_id", org(ctx)).eq("contact_id", contactId));
+  },
+
+  async listPipelines(ctx) {
+    return q(db().from("crm_pipelines").select("*").eq("organization_id", org(ctx)));
+  },
+  async listStages(ctx, pipelineId) {
+    return q(db().from("crm_etapas").select("*").eq("organization_id", org(ctx)).eq("pipeline_id", pipelineId).order("position"));
+  },
+  async listOpportunities(ctx, pipelineId) {
+    return q(db().from("crm_oportunidades").select("*, contact:crm_contatos(*)").eq("organization_id", org(ctx)).eq("pipeline_id", pipelineId).order("position"));
+  },
+  async listContactOpportunities(ctx, contactId) {
+    return q(db().from("crm_oportunidades").select("*").eq("organization_id", org(ctx)).eq("contact_id", contactId));
+  },
+  async moveOpportunity(ctx, id, stageId, position, extra) {
+    return callGateway("update-stage", { opportunity_id: id, stage_id: stageId, position, lost_reason: extra?.lost_reason ?? null }, org(ctx));
+  },
+  async updateOpportunity(ctx, id, patch) {
+    return q(db().from("crm_oportunidades").update(patch).eq("organization_id", org(ctx)).eq("id", id).select().single());
+  },
+  async createOpportunity(ctx, input) {
+    return q(db().from("crm_oportunidades").insert({ ...input, organization_id: org(ctx) }).select().single());
+  },
+  saveStages: notImplemented("Edição de etapas"),
+
+  async listTasks(ctx) {
+    return q(db().from("crm_tarefas").select("*").eq("organization_id", org(ctx)).order("due_at"));
+  },
+  async createTask(ctx, input) {
+    return q(db().from("crm_tarefas").insert({ ...input, organization_id: org(ctx) }).select().single());
+  },
+  async setTaskStatus(ctx, id, done) {
+    await q(db().from("crm_tarefas").update({ status: done ? "done" : "pending", completed_at: done ? new Date().toISOString() : null }).eq("organization_id", org(ctx)).eq("id", id));
+  },
+  async listFollowups(ctx) {
+    return q(db().from("crm_followups").select("*").eq("organization_id", org(ctx)).order("scheduled_at"));
+  },
+  async createFollowup(ctx, input) {
+    return callGateway("schedule-followup", input as never, org(ctx));
+  },
+  async updateFollowup(ctx, id, action) {
+    const map = { cancelled: "cancel-followup", paused: "pause-followup" } as const;
+    const act = action.status && action.status in map ? map[action.status as keyof typeof map] : "reschedule-followup";
+    await callGateway(act, { followup_id: id, ...action }, org(ctx));
+  },
+
+  async listAgents(ctx) {
+    return q(db().from("crm_agentes").select("*").eq("organization_id", org(ctx)));
+  },
+  async getAgent(ctx, id) {
+    return q(db().from("crm_agentes").select("*").eq("organization_id", org(ctx)).eq("id", id).single());
+  },
+  async listAutomations(ctx) {
+    return q(db().from("crm_automacoes").select("*").eq("organization_id", org(ctx)));
+  },
+
+  async getDashboard(ctx, range, filters) {
+    // RPC crm_dashboard ainda pendente: busca as linhas (RLS) e calcula no cliente.
+    const o = org(ctx);
+    const pipe = await q<{ id: string }[]>(db().from("crm_pipelines").select("id").eq("organization_id", o).eq("is_default", true).limit(1));
+    const pipeId = pipe[0]?.id;
+    const byPipe = <T,>(table: string) =>
+      pipeId ? q<T[]>(db().from(table).select("*").eq("organization_id", o).eq("pipeline_id", pipeId)) : Promise.resolve([] as T[]);
+    const [contacts, conversations, messages, opportunities, stages, followups, tasks, members, agents] = await Promise.all([
+      q(db().from("crm_contatos").select("*").eq("organization_id", o)),
+      q(db().from("crm_conversas").select("*").eq("organization_id", o)),
+      q(db().from("crm_mensagens").select("*").eq("organization_id", o).gte("created_at", range.from).lte("created_at", range.to).limit(20000)),
+      byPipe("crm_oportunidades"),
+      byPipe("crm_etapas"),
+      q(db().from("crm_followups").select("*").eq("organization_id", o)),
+      q(db().from("crm_tarefas").select("*").eq("organization_id", o)),
+      q<{ user_id: string }[]>(db().from("organization_members").select("user_id").eq("organization_id", o)),
+      q(db().from("crm_agentes").select("*").eq("organization_id", o)),
+    ]);
+    const ids = members.map((m) => m.user_id);
+    const profiles = ids.length ? await q(db().from("profiles").select("*").in("id", ids)) : [];
+    return computeDashboard({ contacts, conversations, messages, opportunities, stages, followups, tasks, profiles, agents } as never, range, filters);
+  },
+
+  async getPlatformOverview() {
+    // Platform admins enxergam todas as organizações via RLS (is_platform_admin()).
+    const [orgs, members, agents, connections] = await Promise.all([
+      q<Organization[]>(db().from("organizations").select("*").order("name")),
+      q<{ id: string; user_id: string; organization_id: string; role: RoleKey; active: boolean; profile: Profile | null }[]>(
+        db().from("organization_members").select("id, user_id, organization_id, role, active, profile:profiles(*)"),
+      ),
+      q<{ organization_id: string }[]>(db().from("crm_agentes").select("organization_id")),
+      q<Connection[]>(db().from("crm_conexoes").select("*")),
+    ]);
+    const count = async (table: string, orgId: string) => {
+      const { count: n } = await db().from(table).select("id", { count: "exact", head: true }).eq("organization_id", orgId);
+      return n ?? 0;
+    };
+    const orgRows = await Promise.all(
+      orgs.map(async (o) => ({
+        ...o,
+        users: members.filter((m) => m.organization_id === o.id && m.role !== "superadmin").length,
+        agents: agents.filter((a) => a.organization_id === o.id).length,
+        connections: connections.filter((c) => c.organization_id === o.id),
+        messages: await count("crm_mensagens", o.id),
+        conversations: await count("crm_conversas", o.id),
+      })),
+    );
+    const users = members
+      .filter((m) => m.role !== "superadmin" && m.profile)
+      .map((m) => ({ ...m, profile: m.profile!, org: orgs.find((o) => o.id === m.organization_id)?.name ?? "—" }));
+    return { orgs: orgRows, users };
+  },
+
+  async listNotifications(ctx) {
+    return q(db().from("crm_notificacoes").select("*").eq("organization_id", org(ctx)).order("created_at", { ascending: false }).limit(40));
+  },
+  async markNotificationsRead(ctx, ids) {
+    let query = db().from("crm_notificacoes").update({ read: true }).eq("organization_id", org(ctx)).eq("user_id", ctx.userId);
+    if (ids !== "all") query = query.in("id", ids);
+    await q(query);
+  },
+
+  subscribe(orgId, handler) {
+    // Uma única inscrição por organização; o RLS do Realtime filtra o que o usuário pode ver.
+    const channel = db().channel(`org:${orgId}`);
+    const tables = ["crm_mensagens", "crm_conversas", "crm_oportunidades", "crm_notificacoes"] as const;
+    tables.forEach((table) =>
+      channel.on("postgres_changes" as never, { event: "*", schema: "public", table, filter: `organization_id=eq.${orgId}` }, (p: { eventType: string; new: { id: string; conversation_id?: string }; old: { id: string } }) =>
+        handler({ table, type: p.eventType as never, orgId, id: p.new?.id ?? p.old?.id, conversationId: p.new?.conversation_id }),
+      ),
+    );
+    channel.subscribe();
+    return () => {
+      void db().removeChannel(channel);
+    };
+  },
+};

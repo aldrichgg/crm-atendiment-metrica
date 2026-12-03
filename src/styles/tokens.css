@@ -1,0 +1,74 @@
+/*
+ * Metrica IA — Design tokens
+ * Paleta oficial (identidade visual, pág. 17):
+ *   Primary   #360ACF
+ *   Secondary #7424E7
+ *   Accent    #1AAFE2
+ *   Light     #F2EFF6
+ *   Dark      #17141C
+ *
+ * Os tokens são expressos em triplets RGB para permitir opacidade via Tailwind
+ * (ex.: bg-primary/15). Hex equivalente indicado em comentário.
+ */
+
+:root {
+  /* Tema claro */
+  --background: 242 239 246;       /* #F2EFF6 */
+  --sidebar: 255 255 255;          /* #FFFFFF */
+  --surface: 255 255 255;          /* #FFFFFF */
+  --surface-elevated: 248 246 252; /* #F8F6FC */
+  --border: 226 220 235;           /* #E2DCEB */
+  --text-primary: 23 20 28;        /* #17141C */
+  --text-secondary: 111 102 125;   /* #6F667D */
+  --primary: 54 10 207;            /* #360ACF */
+  --primary-hover: 116 36 231;     /* #7424E7 */
+  --primary-foreground: 255 255 255;
+  --accent: 26 175 226;            /* #1AAFE2 */
+  --accent-foreground: 255 255 255;
+  --ring: 116 36 231;
+  --selected: rgba(54, 10, 207, 0.08);
+
+  /* Semânticas — nunca substituem as cores institucionais */
+  --success: 22 163 74;
+  --warning: 217 119 6;
+  --danger: 220 38 38;
+
+  /* Séries de gráfico: violeta primária, ciano secundária.
+     Ordem fixa e validada (CVD/contraste) com o validador de paleta. */
+  --chart-1: #7424E7;
+  --chart-2: #1592C0;
+  --chart-3: #B4507F;
+  --chart-grid: rgba(23, 20, 28, 0.07);
+  --chart-axis: #6F667D;
+
+  --gradient-brand: linear-gradient(135deg, #1aafe2 0%, #360acf 50%, #7424e7 100%);
+  color-scheme: light;
+}
+
+.dark {
+  --background: 23 20 28;          /* #17141C */
+  --sidebar: 17 15 22;             /* #110F16 */
+  --surface: 33 28 41;             /* #211C29 */
+  --surface-elevated: 43 36 53;    /* #2B2435 */
+  --border: 56 49 63;              /* #38313F */
+  --text-primary: 242 239 246;     /* #F2EFF6 */
+  --text-secondary: 164 155 173;   /* #A49BAD */
+  --primary: 116 36 231;           /* #7424E7 */
+  --primary-hover: 140 69 245;     /* #8C45F5 */
+  --primary-foreground: 255 255 255;
+  --accent: 26 175 226;            /* #1AAFE2 */
+  --accent-foreground: 17 15 22;
+  --ring: 140 69 245;
+  --selected: rgba(116, 36, 231, 0.15);
+
+  --success: 34 197 94;
+  --warning: 245 158 11;
+  --danger: 239 68 68;
+
+  --chart-1: #8C45F5;
+  --chart-2: #1597C9;
+  --chart-3: #C2649A;
+  --chart-grid: rgba(242, 239, 246, 0.06);
+  --chart-axis: #A49BAD;
+  color-scheme: dark;
+}
