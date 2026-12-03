@@ -6,7 +6,7 @@
  * interface exibe o erro em vez de simular (docs/DEPLOYMENT.md).
  */
 import { GatewayError } from "@/types/api";
-import type { Agent, Connection, Contact, Conversation, Message, Organization, Profile, RoleKey } from "@/types/domain";
+import type { Agent, Automation, Connection, Contact, Department, Conversation, Message, Organization, Profile, RoleKey } from "@/types/domain";
 import type { CrmRepository, Ctx, ConversationView } from "../repository";
 import { computeDashboard } from "../analytics";
 import { callGateway } from "./gateway";
@@ -44,8 +44,48 @@ function toContact(row: any): Contact {
     source: { ...source, source: source.source ?? "Não informado" },
   };
 }
-/** crm_agentes não guarda a base de conhecimento (fica no vetor do n8n). */
-const toAgent = (a: Agent): Agent => ({ ...a, knowledge_base: a.knowledge_base ?? [] });
+/** Conta linhas sem trazê-las (HEAD + count). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function countRows(build: (b: any) => any): Promise<number> {
+  const { count, error } = await build(db()).select("id", { count: "exact", head: true });
+  if (error) throw new GatewayError("DB_ERROR", error.message);
+  return count ?? 0;
+}
+
+/**
+ * crm_agentes não guarda base de conhecimento (fica no vetor do n8n) nem
+ * indicadores: as métricas são calculadas a partir das conversas e oportunidades.
+ */
+async function withAgentStats(orgId: string, agents: Agent[]): Promise<Agent[]> {
+  if (!agents.length) return agents;
+  const since7d = new Date(Date.now() - 7 * 864e5).toISOString();
+  const stages = await q<{ id: string; name: string; position: number; kind: string }[]>(
+    db().from("crm_etapas").select("id,name,position,kind").eq("organization_id", orgId),
+  );
+  const qualifiedPos = stages.find((x) => x.name === "Lead qualificado")?.position ?? 3;
+  const qualifiedIds = stages.filter((x) => x.kind === "won" || (x.kind !== "lost" && x.position >= qualifiedPos)).map((x) => x.id);
+  const forwardedIds = stages.filter((x) => x.name === "Encaminhado ao especialista").map((x) => x.id);
+  const [qualified, forwarded, aiDisabled, failures] = await Promise.all([
+    qualifiedIds.length ? countRows((b) => b.from("crm_oportunidades").eq("organization_id", orgId).in("stage_id", qualifiedIds)) : 0,
+    forwardedIds.length ? countRows((b) => b.from("crm_oportunidades").eq("organization_id", orgId).in("stage_id", forwardedIds)) : 0,
+    countRows((b) => b.from("crm_contatos").eq("organization_id", orgId).eq("ai_enabled", false)),
+    countRows((b) => b.from("crm_mensagens").eq("organization_id", orgId).eq("sender_type", "ai").eq("status", "failed").gte("created_at", since7d)),
+  ]);
+  return Promise.all(
+    agents.map(async (a) => {
+      const [active, handled] = await Promise.all([
+        countRows((b) => b.from("crm_conversas").eq("organization_id", orgId).eq("agent_id", a.id).eq("handling_mode", "ai").neq("status", "resolved")),
+        countRows((b) => b.from("crm_conversas").eq("organization_id", orgId).eq("agent_id", a.id)),
+      ]);
+      return {
+        ...a,
+        capabilities: a.capabilities ?? ({} as Agent["capabilities"]),
+        knowledge_base: a.knowledge_base ?? [],
+        stats: { active_conversations: active, handled_total: handled, qualified_leads: qualified, forwarded_to_specialist: forwarded, failures_7d: failures, contacts_ai_disabled: aiDisabled },
+      };
+    }),
+  );
+}
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const withContact = <T extends { contact?: any }>(row: T): T => (row && row.contact ? { ...row, contact: toContact(row.contact) } : row);
 
@@ -66,7 +106,17 @@ export const liveRepository: CrmRepository = {
     return q(db().from("v_team_members").select("*").eq("organization_id", org(ctx)));
   },
   async listDepartments(ctx) {
-    return q(db().from("crm_departamentos").select("*").eq("organization_id", org(ctx)));
+    // Membros ficam em organization_members.department_ids e agentes em crm_agentes.department_id.
+    const [deps, members, agents] = await Promise.all([
+      q<Department[]>(db().from("crm_departamentos").select("*").eq("organization_id", org(ctx))),
+      q<{ id: string; department_ids: string[] | null }[]>(db().from("organization_members").select("id, department_ids").eq("organization_id", org(ctx))),
+      q<{ id: string; department_id: string | null }[]>(db().from("crm_agentes").select("id, department_id").eq("organization_id", org(ctx))),
+    ]);
+    return deps.map((d) => ({
+      ...d,
+      member_ids: members.filter((m) => (m.department_ids ?? []).includes(d.id)).map((m) => m.id),
+      agent_ids: agents.filter((a) => a.department_id === d.id).map((a) => a.id),
+    }));
   },
   async listTags(ctx) {
     return q(db().from("crm_tags").select("*").eq("organization_id", org(ctx)).order("name"));
@@ -219,13 +269,16 @@ export const liveRepository: CrmRepository = {
   },
 
   async listAgents(ctx) {
-    return (await q<Agent[]>(db().from("crm_agentes").select("*").eq("organization_id", org(ctx)))).map(toAgent);
+    return withAgentStats(org(ctx), await q<Agent[]>(db().from("crm_agentes").select("*").eq("organization_id", org(ctx))));
   },
   async getAgent(ctx, id) {
-    return toAgent(await q<Agent>(db().from("crm_agentes").select("*").eq("organization_id", org(ctx)).eq("id", id).single()));
+    const [a] = await withAgentStats(org(ctx), [await q<Agent>(db().from("crm_agentes").select("*").eq("organization_id", org(ctx)).eq("id", id).single())]);
+    return a!;
   },
   async listAutomations(ctx) {
-    return q(db().from("crm_automacoes").select("*").eq("organization_id", org(ctx)));
+    // Contadores de execução ainda não são gravados pelo n8n.
+    const rows = await q<Automation[]>(db().from("crm_automacoes").select("*").eq("organization_id", org(ctx)));
+    return rows.map((r) => ({ ...r, runs_total: r.runs_total ?? 0, failures_total: r.failures_total ?? 0, last_run_at: r.last_run_at ?? null }));
   },
 
   async getDashboard(ctx, range, filters) {
