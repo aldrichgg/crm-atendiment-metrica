@@ -46,8 +46,9 @@ function toContact(row: any): Contact {
 }
 /** Conta linhas sem trazê-las (HEAD + count). */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function countRows(build: (b: any) => any): Promise<number> {
-  const { count, error } = await build(db()).select("id", { count: "exact", head: true });
+async function countRows(table: string, filter: (b: any) => any): Promise<number> {
+  // No supabase-js os filtros (.eq, .in…) só existem depois do .select().
+  const { count, error } = await filter(db().from(table).select("id", { count: "exact", head: true }));
   if (error) throw new GatewayError("DB_ERROR", error.message);
   return count ?? 0;
 }
@@ -66,16 +67,16 @@ async function withAgentStats(orgId: string, agents: Agent[]): Promise<Agent[]> 
   const qualifiedIds = stages.filter((x) => x.kind === "won" || (x.kind !== "lost" && x.position >= qualifiedPos)).map((x) => x.id);
   const forwardedIds = stages.filter((x) => x.name === "Encaminhado ao especialista").map((x) => x.id);
   const [qualified, forwarded, aiDisabled, failures] = await Promise.all([
-    qualifiedIds.length ? countRows((b) => b.from("crm_oportunidades").eq("organization_id", orgId).in("stage_id", qualifiedIds)) : 0,
-    forwardedIds.length ? countRows((b) => b.from("crm_oportunidades").eq("organization_id", orgId).in("stage_id", forwardedIds)) : 0,
-    countRows((b) => b.from("crm_contatos").eq("organization_id", orgId).eq("ai_enabled", false)),
-    countRows((b) => b.from("crm_mensagens").eq("organization_id", orgId).eq("sender_type", "ai").eq("status", "failed").gte("created_at", since7d)),
+    qualifiedIds.length ? countRows("crm_oportunidades", (b) => b.eq("organization_id", orgId).in("stage_id", qualifiedIds)) : 0,
+    forwardedIds.length ? countRows("crm_oportunidades", (b) => b.eq("organization_id", orgId).in("stage_id", forwardedIds)) : 0,
+    countRows("crm_contatos", (b) => b.eq("organization_id", orgId).eq("ai_enabled", false)),
+    countRows("crm_mensagens", (b) => b.eq("organization_id", orgId).eq("sender_type", "ai").eq("status", "failed").gte("created_at", since7d)),
   ]);
   return Promise.all(
     agents.map(async (a) => {
       const [active, handled] = await Promise.all([
-        countRows((b) => b.from("crm_conversas").eq("organization_id", orgId).eq("agent_id", a.id).eq("handling_mode", "ai").neq("status", "resolved")),
-        countRows((b) => b.from("crm_conversas").eq("organization_id", orgId).eq("agent_id", a.id)),
+        countRows("crm_conversas", (b) => b.eq("organization_id", orgId).eq("agent_id", a.id).eq("handling_mode", "ai").neq("status", "resolved")),
+        countRows("crm_conversas", (b) => b.eq("organization_id", orgId).eq("agent_id", a.id)),
       ]);
       return {
         ...a,
