@@ -12,3 +12,4 @@ supabase/.temp
 # material interno (não versionar)
 Prompt.txt
 *.pdf
+supabase/.env.secrets
