@@ -6,7 +6,7 @@
  * interface exibe o erro em vez de simular (docs/DEPLOYMENT.md).
  */
 import { GatewayError } from "@/types/api";
-import type { Connection, Contact, Conversation, Message, Organization, Profile, RoleKey } from "@/types/domain";
+import type { Agent, Connection, Contact, Conversation, Message, Organization, Profile, RoleKey } from "@/types/domain";
 import type { CrmRepository, Ctx, ConversationView } from "../repository";
 import { computeDashboard } from "../analytics";
 import { callGateway } from "./gateway";
@@ -25,6 +25,29 @@ async function q<T = any>(p: PromiseLike<{ data: unknown; error: { message: stri
 
 const db = () => supabase();
 const org = (ctx: Ctx) => ctx.orgId;
+
+/**
+ * No banco, as etiquetas ficam em crm_contato_tags (não há coluna tag_ids) e
+ * campos personalizados em crm_valores_campos. As telas esperam o formato de
+ * Contact, então toda leitura de contato passa por aqui.
+ */
+const CONTACT = "*, tags:crm_contato_tags(tag_id)";
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function toContact(row: any): Contact {
+  if (!row) return row;
+  const { tags, ...rest } = row;
+  const source = rest.source && typeof rest.source === "object" ? rest.source : {};
+  return {
+    ...rest,
+    tag_ids: Array.isArray(tags) ? tags.map((t: { tag_id: string }) => t.tag_id) : (rest.tag_ids ?? []),
+    custom_fields: rest.custom_fields ?? {},
+    source: { ...source, source: source.source ?? "Não informado" },
+  };
+}
+/** crm_agentes não guarda a base de conhecimento (fica no vetor do n8n). */
+const toAgent = (a: Agent): Agent => ({ ...a, knowledge_base: a.knowledge_base ?? [] });
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const withContact = <T extends { contact?: any }>(row: T): T => (row && row.contact ? { ...row, contact: toContact(row.contact) } : row);
 
 export const liveRepository: CrmRepository = {
   mode: "live",
@@ -59,7 +82,7 @@ export const liveRepository: CrmRepository = {
   },
 
   async listConversations(ctx, f) {
-    let query = db().from("crm_conversas").select("*, contact:crm_contatos(*)").eq("organization_id", org(ctx)).limit(200);
+    let query = db().from("crm_conversas").select(`*, contact:crm_contatos(${CONTACT})`).eq("organization_id", org(ctx)).limit(200);
     if (f.tab === "resolved") query = query.eq("status", "resolved");
     else query = query.neq("status", "resolved");
     if (f.tab === "mine") query = query.eq("assigned_user_id", ctx.userId);
@@ -71,12 +94,12 @@ export const liveRepository: CrmRepository = {
     if (f.priority) query = query.eq("priority", f.priority);
     if (f.unreadOnly) query = query.gt("unread_count", 0);
     query = query.order("last_message_at", { ascending: f.sort === "oldest" });
-    const items = await q<ConversationView[]>(query);
+    const items = (await q<ConversationView[]>(query)).map(withContact);
     const counts = await q<Record<string, number>>(db().rpc("crm_inbox_counts", { p_org: org(ctx) }));
     return { items, counts: counts as never };
   },
   async getConversation(ctx, id) {
-    return q(db().from("crm_conversas").select("*, contact:crm_contatos(*)").eq("organization_id", org(ctx)).eq("id", id).single());
+    return withContact(await q<ConversationView>(db().from("crm_conversas").select(`*, contact:crm_contatos(${CONTACT})`).eq("organization_id", org(ctx)).eq("id", id).single()));
   },
   async listMessages(ctx, conversationId, { before, limit }) {
     let query = db().from("crm_mensagens").select("*").eq("organization_id", org(ctx)).eq("conversation_id", conversationId).order("created_at", { ascending: false }).limit(limit + 1);
@@ -116,17 +139,17 @@ export const liveRepository: CrmRepository = {
   toggleMute: notImplemented("Silenciar conversa"),
 
   async listContacts(ctx, cq) {
-    let query = db().from("crm_contatos").select("*", { count: "exact" }).eq("organization_id", org(ctx));
+    let query = db().from("crm_contatos").select(CONTACT, { count: "exact" }).eq("organization_id", org(ctx));
     if (cq.search) query = query.or(`name.ilike.%${cq.search}%,phone.ilike.%${cq.search.replace(/\D/g, "")}%,email.ilike.%${cq.search}%`);
     if (cq.assigneeId) query = cq.assigneeId === "none" ? query.is("assigned_user_id", null) : query.eq("assigned_user_id", cq.assigneeId);
     if (cq.aiStatus) query = query.eq("ai_enabled", cq.aiStatus === "on");
     query = query.order(cq.sort.field, { ascending: cq.sort.dir === "asc" }).range((cq.page - 1) * cq.pageSize, cq.page * cq.pageSize - 1);
     const { data, error, count } = await query;
     if (error) throw new GatewayError("DB_ERROR", error.message);
-    return { items: (data ?? []) as Contact[], total: count ?? 0 };
+    return { items: (data ?? []).map(toContact), total: count ?? 0 };
   },
   async getContact(ctx, id) {
-    return q(db().from("crm_contatos").select("*").eq("organization_id", org(ctx)).eq("id", id).single());
+    return toContact(await q(db().from("crm_contatos").select(CONTACT).eq("organization_id", org(ctx)).eq("id", id).single()));
   },
   async createContact(ctx, input) {
     return callGateway("create-lead", input as never, org(ctx));
@@ -158,7 +181,7 @@ export const liveRepository: CrmRepository = {
     return q(db().from("crm_etapas").select("*").eq("organization_id", org(ctx)).eq("pipeline_id", pipelineId).order("position"));
   },
   async listOpportunities(ctx, pipelineId) {
-    return q(db().from("crm_oportunidades").select("*, contact:crm_contatos(*)").eq("organization_id", org(ctx)).eq("pipeline_id", pipelineId).order("position"));
+    return (await q<{ contact?: unknown }[]>(db().from("crm_oportunidades").select(`*, contact:crm_contatos(${CONTACT})`).eq("organization_id", org(ctx)).eq("pipeline_id", pipelineId).order("position"))).map(withContact) as never;
   },
   async listContactOpportunities(ctx, contactId) {
     return q(db().from("crm_oportunidades").select("*").eq("organization_id", org(ctx)).eq("contact_id", contactId));
@@ -196,10 +219,10 @@ export const liveRepository: CrmRepository = {
   },
 
   async listAgents(ctx) {
-    return q(db().from("crm_agentes").select("*").eq("organization_id", org(ctx)));
+    return (await q<Agent[]>(db().from("crm_agentes").select("*").eq("organization_id", org(ctx)))).map(toAgent);
   },
   async getAgent(ctx, id) {
-    return q(db().from("crm_agentes").select("*").eq("organization_id", org(ctx)).eq("id", id).single());
+    return toAgent(await q<Agent>(db().from("crm_agentes").select("*").eq("organization_id", org(ctx)).eq("id", id).single()));
   },
   async listAutomations(ctx) {
     return q(db().from("crm_automacoes").select("*").eq("organization_id", org(ctx)));
@@ -213,7 +236,7 @@ export const liveRepository: CrmRepository = {
     const byPipe = <T,>(table: string) =>
       pipeId ? q<T[]>(db().from(table).select("*").eq("organization_id", o).eq("pipeline_id", pipeId)) : Promise.resolve([] as T[]);
     const [contacts, conversations, messages, opportunities, stages, followups, tasks, members, agents] = await Promise.all([
-      q(db().from("crm_contatos").select("*").eq("organization_id", o)),
+      q(db().from("crm_contatos").select(CONTACT).eq("organization_id", o)).then((r: unknown[]) => r.map(toContact)),
       q(db().from("crm_conversas").select("*").eq("organization_id", o)),
       q(db().from("crm_mensagens").select("*").eq("organization_id", o).gte("created_at", range.from).lte("created_at", range.to).limit(20000)),
       byPipe("crm_oportunidades"),
