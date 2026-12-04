@@ -422,7 +422,7 @@ export function ContactsPage() {
             [
               ["tagId", "Etiqueta", tags.data?.map((t) => [t.id, t.name])],
               ["assigneeId", "Responsável", [["none", "Sem responsável"], ...(team.data?.map((m) => [m.user_id, m.profile.full_name]) ?? [])]],
-              ["source", "Origem", SOURCES.map((s) => [s, s])],
+              ["source", "Origem", [...SOURCES, "Não informado"].map((s) => [s, s])],
               ["aiStatus", "IA", [["on", "IA ligada"], ["off", "IA pausada"]]],
             ] as const
           ).map(([key, label, opts]) => (

@@ -99,7 +99,7 @@ export function validateFollowupUpdate(p: Json): string | null {
 
 async function actorName(admin: SupabaseClient, userId: string): Promise<string> {
   const { data } = await admin.from("profiles").select("full_name, email").eq("id", userId).maybeSingle();
-  return (data?.full_name as string | null)?.trim() || (data?.email as string | null) || "Atendente";
+  return (data?.full_name as string | null)?.trim() || (data?.email as string | null)?.split("@")[0] || "Atendente";
 }
 
 async function activeMember(admin: SupabaseClient, orgId: string, userId: string) {

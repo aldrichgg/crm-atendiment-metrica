@@ -6,8 +6,8 @@
  * interface exibe o erro em vez de simular (docs/DEPLOYMENT.md).
  */
 import { GatewayError } from "@/types/api";
-import type { Agent, Automation, Connection, Contact, Department, Conversation, Message, Organization, Profile, RoleKey } from "@/types/domain";
-import type { BusinessHours, CrmRepository, Ctx, ConversationView, InviteMemberResult, MediaLink } from "../repository";
+import type { Agent, Automation, Connection, Contact, Department, Conversation, Message, Organization, Profile, RoleKey, Stage } from "@/types/domain";
+import type { BusinessHours, ContactListItem, CrmRepository, Ctx, ConversationView, InviteMemberResult, MediaLink } from "../repository";
 import { computeDashboard } from "../analytics";
 import { callGateway } from "./gateway";
 import { supabase } from "./supabase-client";
@@ -44,6 +44,49 @@ function toContact(row: any): Contact {
     source: { ...source, source: source.source ?? "Não informado" },
   };
 }
+/** Nome para exibir: perfis sem nome usam o início do e-mail (evita "?", "Olá, ." e opções em branco). */
+export function displayName(p: { full_name?: string | null; email?: string | null } | null | undefined): string {
+  const name = p?.full_name?.trim();
+  if (name) return name;
+  return p?.email?.split("@")[0] || "Usuário";
+}
+function named<T extends { full_name?: string | null; email?: string | null }>(p: T): T {
+  return p ? { ...p, full_name: displayName(p) } : p;
+}
+
+/**
+ * Texto digitado pelo usuário dentro de um filtro .or() do PostgREST.
+ * Entre aspas, vírgula e parênteses não quebram a expressão; % e _ viram literais.
+ */
+function ilikeValue(text: string) {
+  const literal = text.replace(/[\\%_]/g, (c) => "\\" + c);
+  return `"*${literal.replace(/[\\"]/g, (c) => "\\" + c)}*"`;
+}
+function contactSearchFilter(search: string) {
+  const s = search.trim().slice(0, 100);
+  const parts = [`name.ilike.${ilikeValue(s)}`, `email.ilike.${ilikeValue(s)}`, `company.ilike.${ilikeValue(s)}`];
+  const digits = s.replace(/\D/g, "");
+  if (digits.length >= 3) parts.push(`phone.ilike.${ilikeValue(digits)}`);
+  return parts.join(",");
+}
+async function contactIdsMatching(orgId: string, search: string): Promise<string[]> {
+  const rows = await q<{ id: string }[]>(db().from("crm_contatos").select("id").eq("organization_id", orgId).or(contactSearchFilter(search)).limit(300));
+  return rows.map((r) => r.id);
+}
+async function contactIdsWithTag(orgId: string, tagId: string): Promise<string[]> {
+  const rows = await q<{ contact_id: string }[]>(db().from("crm_contato_tags").select("contact_id").eq("organization_id", orgId).eq("tag_id", tagId).limit(1000));
+  return rows.map((r) => r.contact_id);
+}
+async function contactIdsInStage(orgId: string, stageId: string): Promise<string[]> {
+  const rows = await q<{ contact_id: string }[]>(db().from("crm_oportunidades").select("contact_id").eq("organization_id", orgId).eq("stage_id", stageId).limit(1000));
+  return [...new Set(rows.map((r) => r.contact_id))];
+}
+/** Interseção de listas de ids; null = sem restrição. */
+function narrow(current: string[] | null, next: string[]): string[] {
+  return current ? current.filter((id) => next.includes(id)) : next;
+}
+const PRIORITY_RANK: Record<string, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+
 /** Conta linhas sem trazê-las (HEAD + count). */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function countRows(table: string, filter: (b: any) => any): Promise<number> {
@@ -100,11 +143,12 @@ export const liveRepository: CrmRepository = {
     return rows.map((r) => ({ ...(r.organizations as Organization), role: r.role as RoleKey }));
   },
   async getProfile(userId) {
-    return q(db().from("profiles").select("*").eq("id", userId).single());
+    return named(await q<Profile>(db().from("profiles").select("*").eq("id", userId).single()));
   },
 
   async listTeam(ctx) {
-    return q(db().from("v_team_members").select("*").eq("organization_id", org(ctx)));
+    const rows = await q<{ profile: Profile }[]>(db().from("v_team_members").select("*").eq("organization_id", org(ctx)));
+    return rows.map((m) => ({ ...m, profile: named(m.profile) })) as never;
   },
   async inviteMember(ctx, input) {
     return callGateway<InviteMemberResult>("invite-user", { ...input }, org(ctx));
@@ -190,7 +234,15 @@ export const liveRepository: CrmRepository = {
   },
 
   async listConversations(ctx, f) {
+    const countsP = q<Record<string, number>>(db().rpc("crm_inbox_counts", { p_org: org(ctx) }));
+    // Busca, etiqueta e etapa são do contato: resolvemos os contatos primeiro e filtramos as conversas por eles.
+    let ids: string[] | null = null;
+    if (f.search?.trim()) ids = narrow(ids, await contactIdsMatching(org(ctx), f.search));
+    if (f.tagId) ids = narrow(ids, await contactIdsWithTag(org(ctx), f.tagId));
+    if (f.stageId) ids = narrow(ids, await contactIdsInStage(org(ctx), f.stageId));
+    if (ids && !ids.length) return { items: [], counts: (await countsP) as never };
     let query = db().from("crm_conversas").select(`*, contact:crm_contatos(${CONTACT})`).eq("organization_id", org(ctx)).limit(200);
+    if (ids) query = query.in("contact_id", ids.slice(0, 300));
     if (f.tab === "resolved") query = query.eq("status", "resolved");
     else query = query.neq("status", "resolved");
     if (f.tab === "mine") query = query.eq("assigned_user_id", ctx.userId);
@@ -201,10 +253,17 @@ export const liveRepository: CrmRepository = {
     if (f.assigneeId) query = query.eq("assigned_user_id", f.assigneeId);
     if (f.priority) query = query.eq("priority", f.priority);
     if (f.unreadOnly) query = query.gt("unread_count", 0);
+    if (f.unansweredOnly) query = query.eq("last_message_sender", "contact");
     query = query.order("last_message_at", { ascending: f.sort === "oldest" });
     const items = (await q<ConversationView[]>(query)).map(withContact);
-    const counts = await q<Record<string, number>>(db().rpc("crm_inbox_counts", { p_org: org(ctx) }));
-    return { items, counts: counts as never };
+    if (f.sort === "priority") {
+      items.sort((a, b) => (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9) || b.last_message_at.localeCompare(a.last_message_at));
+    } else if (f.sort === "waiting") {
+      // Quem está esperando resposta (última mensagem do cliente) primeiro, há mais tempo no topo.
+      const waiting = (c: ConversationView) => (c.last_message_sender === "contact" ? 0 : 1);
+      items.sort((a, b) => waiting(a) - waiting(b) || (waiting(a) === 0 ? a.last_message_at.localeCompare(b.last_message_at) : b.last_message_at.localeCompare(a.last_message_at)));
+    }
+    return { items, counts: (await countsP) as never };
   },
   async getConversation(ctx, id) {
     return withContact(await q<ConversationView>(db().from("crm_conversas").select(`*, contact:crm_contatos(${CONTACT})`).eq("organization_id", org(ctx)).eq("id", id).single()));
@@ -251,13 +310,27 @@ export const liveRepository: CrmRepository = {
 
   async listContacts(ctx, cq) {
     let query = db().from("crm_contatos").select(CONTACT, { count: "exact" }).eq("organization_id", org(ctx));
-    if (cq.search) query = query.or(`name.ilike.%${cq.search}%,phone.ilike.%${cq.search.replace(/\D/g, "")}%,email.ilike.%${cq.search}%`);
+    if (cq.search?.trim()) query = query.or(contactSearchFilter(cq.search));
+    if (cq.tagId) {
+      const ids = await contactIdsWithTag(org(ctx), cq.tagId);
+      if (!ids.length) return { items: [], total: 0 };
+      query = query.in("id", ids);
+    }
+    if (cq.source) query = cq.source === "Não informado" ? query.is("source->>source", null) : query.eq("source->>source", cq.source);
     if (cq.assigneeId) query = cq.assigneeId === "none" ? query.is("assigned_user_id", null) : query.eq("assigned_user_id", cq.assigneeId);
     if (cq.aiStatus) query = query.eq("ai_enabled", cq.aiStatus === "on");
     query = query.order(cq.sort.field, { ascending: cq.sort.dir === "asc" }).range((cq.page - 1) * cq.pageSize, cq.page * cq.pageSize - 1);
     const { data, error, count } = await query;
     if (error) throw new GatewayError("DB_ERROR", error.message);
-    return { items: (data ?? []).map(toContact), total: count ?? 0 };
+    const items = (data ?? []).map(toContact) as ContactListItem[];
+    // Coluna "Etapa": etapa da oportunidade em aberto mais recente de cada contato.
+    if (items.length) {
+      const opps = await q<{ contact_id: string; stage: Stage | null }[]>(
+        db().from("crm_oportunidades").select("contact_id, stage:crm_etapas(*)").eq("organization_id", org(ctx)).in("contact_id", items.map((c) => c.id)).order("updated_at", { ascending: false }),
+      );
+      for (const c of items) c.stage = opps.find((o) => o.contact_id === c.id)?.stage ?? null;
+    }
+    return { items, total: count ?? 0 };
   },
   async getContact(ctx, id) {
     return toContact(await q(db().from("crm_contatos").select(CONTACT).eq("organization_id", org(ctx)).eq("id", id).single()));
@@ -270,7 +343,10 @@ export const liveRepository: CrmRepository = {
   },
   mergeContacts: notImplemented("Mesclagem de contatos"),
   async listNotes(ctx, contactId) {
-    return q(db().from("crm_notas").select("*, author:profiles!crm_notas_author_profile_fkey(full_name)").eq("organization_id", org(ctx)).eq("contact_id", contactId).order("created_at", { ascending: false }));
+    const rows = await q<{ author: { full_name: string | null; email: string | null } | null }[]>(
+      db().from("crm_notas").select("*, author:profiles!crm_notas_author_profile_fkey(full_name, email)").eq("organization_id", org(ctx)).eq("contact_id", contactId).order("created_at", { ascending: false }),
+    );
+    return rows.map(({ author, ...n }) => ({ ...n, author_name: author ? displayName(author) : "Sistema" })) as never;
   },
   async addNote(ctx, contactId, content) {
     await q(db().from("crm_notas").insert({ organization_id: org(ctx), contact_id: contactId, content }));
@@ -361,7 +437,7 @@ export const liveRepository: CrmRepository = {
       q(db().from("crm_agentes").select("*").eq("organization_id", o)),
     ]);
     const ids = members.map((m) => m.user_id);
-    const profiles = ids.length ? await q(db().from("profiles").select("*").in("id", ids)) : [];
+    const profiles = ids.length ? (await q<Profile[]>(db().from("profiles").select("*").in("id", ids))).map(named) : [];
     return computeDashboard({ contacts, conversations, messages, opportunities, stages, followups, tasks, profiles, agents } as never, range, filters);
   },
 
@@ -388,7 +464,7 @@ export const liveRepository: CrmRepository = {
     });
     const users = members
       .filter((m) => m.role !== "superadmin" && m.profile)
-      .map((m) => ({ ...m, profile: m.profile!, org: orgs.find((o) => o.id === m.organization_id)?.name ?? "—" }));
+      .map((m) => ({ ...m, profile: named(m.profile!), org: orgs.find((o) => o.id === m.organization_id)?.name ?? "—" }));
     return { orgs: orgRows, users };
   },
 
