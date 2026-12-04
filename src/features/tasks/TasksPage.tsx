@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { addDays, endOfDay, isToday, isTomorrow, startOfDay } from "date-fns";
+import { addDays, endOfDay, format, isToday, isTomorrow, startOfDay } from "date-fns";
 import { CalendarClock, CheckSquare, ListPlus, Phone, Users, Video } from "lucide-react";
 import { useSession } from "@/app/session";
 import { repo } from "@/services";
@@ -51,7 +51,7 @@ export function TasksPage() {
     const all = tasks.data ?? [];
     const pred: Record<FilterKey, (t: Task) => boolean> = {
       mine: (t) => t.assigned_user_id === ctx.userId && t.status === "pending",
-      team: (t) => t.status === "pending",
+      team: (t) => t.status === "pending" && t.assigned_user_id !== ctx.userId,
       pending: (t) => t.status === "pending",
       overdue: (t) => t.status === "pending" && t.due_at < nowIso,
       today: (t) => t.status === "pending" && isToday(new Date(t.due_at)),
@@ -64,7 +64,8 @@ export function TasksPage() {
 
   const overdue = rows.filter((t) => t.status === "pending" && t.due_at < nowIso);
   const upcoming = rows.filter((t) => !(t.status === "pending" && t.due_at < nowIso));
-  const groups = groupBy(upcoming, (t) => t.due_at.slice(0, 10));
+  // Agrupa pelo dia no fuso local (cortar o ISO em UTC errava o dia das tarefas depois das 21h).
+  const groups = groupBy(upcoming, (t) => format(new Date(t.due_at), "yyyy-MM-dd"));
 
   const TaskRow = ({ t }: { t: Task }) => {
     const Icon = KIND_ICON[t.kind];
@@ -115,7 +116,14 @@ export function TasksPage() {
       ) : tasks.isLoading ? (
         <LoadingSkeleton rows={8} className="p-4" />
       ) : rows.length === 0 ? (
-        <EmptyState icon={filter === "team" ? Users : CheckSquare} title="Nenhuma tarefa" description="Tudo em dia por aqui." />
+        <EmptyState
+          icon={filter === "team" ? Users : CheckSquare}
+          title="Nenhuma tarefa"
+          description={
+            { done: "Nenhuma tarefa concluída ainda.", overdue: "Nenhuma tarefa vencida.", team: "Nenhuma tarefa pendente de outros membros da equipe.", today: "Nada para hoje.", next: "Nada nos próximos dias." }[filter as string] ??
+            "Tudo em dia por aqui."
+          }
+        />
       ) : (
         <div className="pb-6">
           {overdue.length > 0 && (

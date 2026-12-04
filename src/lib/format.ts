@@ -64,7 +64,10 @@ export function dateTime(iso?: string | null) {
 export function relative(iso?: string | null) {
   if (!iso) return "—";
   const d = new Date(iso);
-  const suffix = d.getTime() > Date.now() ? "em " : "há ";
+  const diff = d.getTime() - Date.now();
+  // Diferença de relógio de poucos segundos não deve virar "em 1 segundo".
+  if (Math.abs(diff) < 45_000) return "agora";
+  const suffix = diff > 0 ? "em " : "há ";
   return suffix + formatDistanceToNowStrict(d, { locale: ptBR });
 }
 

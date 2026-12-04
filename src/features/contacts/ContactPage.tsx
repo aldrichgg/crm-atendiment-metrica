@@ -181,14 +181,14 @@ export function ContactPage() {
               <Card key={n.id} className="p-3">
                 <p className="whitespace-pre-wrap text-[13px]">{n.content}</p>
                 <p className="mt-1 text-[11px] text-muted-foreground">
-                  {n.author_name} · {dateTime(n.created_at)}
+                  {n.author_name}{n.source === "chat" ? " · nota do chat" : ""} · {dateTime(n.created_at)}
                 </p>
               </Card>
             ))}
           </TabsContent>
           <TabsContent value="history" className="pt-4">
             <p className="mb-3 flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Shield className="h-3.5 w-3.5" /> Alterações também são registradas na trilha de auditoria (crm_auditoria) com estado anterior e posterior.
+              <Shield className="h-3.5 w-3.5" /> Alterações também ficam registradas na trilha de auditoria da organização.
             </p>
             <ActivityTimeline items={acts.data ?? []} />
           </TabsContent>

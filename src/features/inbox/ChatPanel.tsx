@@ -92,11 +92,12 @@ export function ChatPanel({ conversationId, onBack, detailsOpen, onToggleDetails
   }, [loadOlder]);
 
   // ── ações ──
-  const invalidate = [convKey, qk.conversations(ctx.orgId)];
-  const takeover = useAction(() => repo.takeover(ctx, conversationId), { success: "Você assumiu o atendimento. IA pausada para este contato.", invalidate });
-  const release = useAction(() => repo.releaseToAi(ctx, conversationId), { success: "Atendimento devolvido à IA.", invalidate });
-  const close = useAction(() => repo.closeConversation(ctx, conversationId), { success: "Atendimento finalizado.", invalidate });
-  const reopen = useAction(() => repo.reopenConversation(ctx, conversationId), { success: "Atendimento reaberto.", invalidate });
+  // Inclui o contato: prioridade, responsável e histórico aparecem no painel lateral.
+  const invalidate = [convKey, qk.conversations(ctx.orgId), ["contact", ctx.orgId]];
+  const takeover = useAction(() => repo.takeover(ctx, conversationId), { success: "Você assumiu o atendimento. IA pausada para este contato.", invalidate, exclusive: true });
+  const release = useAction(() => repo.releaseToAi(ctx, conversationId), { success: "Atendimento devolvido à IA.", invalidate, exclusive: true });
+  const close = useAction(() => repo.closeConversation(ctx, conversationId), { success: "Atendimento finalizado.", invalidate, exclusive: true });
+  const reopen = useAction(() => repo.reopenConversation(ctx, conversationId), { success: "Atendimento reaberto.", invalidate, exclusive: true });
   const priority = useAction((p: Priority) => repo.setPriority(ctx, conversationId, p), { success: "Prioridade atualizada.", invalidate });
   const mute = useAction(() => repo.toggleMute(ctx, conversationId), { invalidate });
 
@@ -218,7 +219,7 @@ export function ChatPanel({ conversationId, onBack, detailsOpen, onToggleDetails
           )}
           {all.map((m, i) => {
             const prev = all[i - 1];
-            const newDay = !prev || prev.created_at.slice(0, 10) !== m.created_at.slice(0, 10);
+            const newDay = !prev || new Date(prev.created_at).toDateString() !== new Date(m.created_at).toDateString();
             const grouped =
               !!prev && !newDay && prev.sender_type === m.sender_type && prev.sender_id === m.sender_id && prev.message_type !== "event" && prev.message_type !== "note" && m.message_type !== "note" &&
               Date.parse(m.created_at) - Date.parse(prev.created_at) < 5 * 60_000;

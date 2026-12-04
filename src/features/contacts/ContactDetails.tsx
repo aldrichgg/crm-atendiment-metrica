@@ -319,7 +319,7 @@ export function ContactDetails({ contactId, onClose }: { contactId: string; onCl
             <div key={n.id} className="rounded-sm border border-border bg-surface-elevated/50 p-2.5">
               <p className="whitespace-pre-wrap text-[13px]">{n.content}</p>
               <p className="mt-1 text-[11px] text-muted-foreground">
-                {n.author_name} · {relative(n.created_at)}
+                {n.author_name}{n.source === "chat" ? " · nota do chat" : ""} · {relative(n.created_at)}
               </p>
             </div>
           ))}

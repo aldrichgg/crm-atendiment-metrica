@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -9,7 +9,7 @@ import { ROLE_LABEL } from "@/config/permissions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/primitives";
-import { supabase } from "@/services/live/supabase-client";
+import { initialUrlHash, supabase } from "@/services/live/supabase-client";
 import { OrgMark } from "@/components/layout/OrganizationSwitcher";
 import { AuthLayout } from "./AuthLayout";
 import { FullScreenLoader } from "@/components/layout/AppShell";
@@ -111,10 +111,71 @@ function PasswordForm({ title, description, cta, onDone }: { title: string; desc
   );
 }
 
+type LinkState = "checking" | "ok" | "invalid" | "expired";
+
+/** Lê os métodos de autenticação (amr) do token da sessão atual. */
+function sessionAmr(token: string): { method: string; timestamp: number }[] {
+  try {
+    const part = token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/");
+    return (JSON.parse(atob(part.padEnd(part.length + ((4 - (part.length % 4)) % 4), "="))).amr ?? []) as never;
+  } catch {
+    return [];
+  }
+}
+
+const LINK_MAX_AGE_S = 60 * 60;
+
+/**
+ * Só permite definir senha numa sessão aberta agora por um link de e-mail (convite ou recuperação).
+ * Uma sessão aberta com senha (usuário já logado que abre um link forjado) é recusada.
+ */
+function useEmailLinkSession(): LinkState {
+  const [state, setState] = useState<LinkState>("checking");
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const hash = new URLSearchParams(initialUrlHash.replace(/^#/, ""));
+      if (hash.get("error") || hash.get("error_code")) return alive && setState("expired");
+      const { data } = await supabase().auth.getSession();
+      const token = data.session?.access_token;
+      if (!token) return alive && setState("invalid");
+      const link = sessionAmr(token).find((a) => a.method !== "password" && a.method !== "oauth" && a.method !== "totp");
+      if (!link) return alive && setState("invalid");
+      if (Date.now() / 1000 - link.timestamp > LINK_MAX_AGE_S) return alive && setState("expired");
+      if (alive) setState("ok");
+    })().catch(() => alive && setState("invalid"));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return state;
+}
+
+function LinkProblem({ state, kind }: { state: LinkState; kind: "invite" | "reset" }) {
+  if (state === "checking") return <p className="text-[13px] text-muted-foreground">Verificando link…</p>;
+  const invite = kind === "invite";
+  return (
+    <Notice icon={ShieldAlert} title={state === "expired" ? "Link expirado" : "Link inválido"} tone="warning">
+      <p>
+        {invite
+          ? "Este convite expirou ou não é válido. Peça ao administrador da sua organização para gerar um novo convite."
+          : "Este link de redefinição expirou ou não é válido. Solicite um novo link."}
+      </p>
+      <Button asChild variant="secondary" className="w-full">
+        <Link to={invite ? "/login" : "/forgot-password"}>{invite ? "Ir para o login" : "Solicitar novo link"}</Link>
+      </Button>
+    </Notice>
+  );
+}
+
 export function ResetPasswordPage() {
   const navigate = useNavigate();
+  const link = useEmailLinkSession();
   return (
     <AuthLayout>
+      {link !== "ok" ? (
+        <LinkProblem state={link} kind="reset" />
+      ) : (
       <PasswordForm
         title="Redefinir senha"
         description="Crie uma nova senha forte para sua conta."
@@ -125,23 +186,35 @@ export function ResetPasswordPage() {
           navigate("/login");
         }}
       />
+      )}
     </AuthLayout>
   );
 }
 
 export function AcceptInvitePage() {
-  const [params] = useSearchParams();
   const navigate = useNavigate();
-  const orgName = params.get("org") ?? "São Matheus";
+  const link = useEmailLinkSession();
+  // Organização e perfil vêm do vínculo real no banco, nunca da URL.
+  const { organizations } = useSession();
+  const org = organizations.length === 1 ? organizations[0] : null;
+  if (link !== "ok") {
+    return (
+      <AuthLayout>
+        <LinkProblem state={link} kind="invite" />
+      </AuthLayout>
+    );
+  }
   return (
     <AuthLayout>
-      <div className="mb-6 flex items-center gap-3 rounded-md border border-border bg-surface p-3">
-        <OrgMark name={orgName} size={36} />
-        <div>
-          <p className="text-[13px] font-medium">Convite para {orgName}</p>
-          <p className="text-xs text-muted-foreground">Perfil: {ROLE_LABEL[(params.get("role") as never) ?? "agent"] ?? "Atendente"}</p>
+      {org && (
+        <div className="mb-6 flex items-center gap-3 rounded-md border border-border bg-surface p-3">
+          <OrgMark name={org.name} size={36} />
+          <div>
+            <p className="text-[13px] font-medium">Convite para {org.name}</p>
+            <p className="text-xs text-muted-foreground">Perfil: {ROLE_LABEL[org.role] ?? "Atendente"}</p>
+          </div>
         </div>
-      </div>
+      )}
       <PasswordForm
         title="Aceitar convite"
         description="Defina sua senha para ativar o acesso. O cadastro na plataforma é feito apenas por convite."
@@ -149,7 +222,7 @@ export function AcceptInvitePage() {
         onDone={async (pw) => {
           const { error } = await supabase().auth.updateUser({ password: pw });
           if (error) throw new Error("Convite expirado ou inválido.");
-          navigate("/login");
+          navigate("/select-organization");
         }}
       />
     </AuthLayout>
@@ -165,7 +238,9 @@ export function SelectOrganizationPage() {
     <AuthLayout>
       <div className="space-y-2">
         <h1 className="text-2xl font-semibold tracking-tight">Selecione a organização</h1>
-        <p className="text-[13px] text-muted-foreground">Olá, {profile?.full_name.split(" ")[0]}. Você tem acesso a {organizations.length} organização(ões).</p>
+        <p className="text-[13px] text-muted-foreground">
+          Olá, {profile?.full_name.split(" ")[0]}. Você tem acesso a {organizations.length} {organizations.length === 1 ? "organização" : "organizações"}.
+        </p>
       </div>
       <div className="mt-6 space-y-2">
         {organizations.length === 0 && <p className="text-[13px] text-muted-foreground">Nenhuma organização ativa vinculada à sua conta.</p>}

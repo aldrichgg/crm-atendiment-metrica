@@ -379,7 +379,8 @@ async function inviteUser(
 
   let inviteLink: string | null = null;
   if (!confirmed) {
-    const redirectTo = `${origin}/accept-invite?org=${encodeURIComponent(org.name)}&role=${role}`;
+    // A página de convite lê organização e perfil do banco; nada sensível vai na URL.
+    const redirectTo = `${origin}/accept-invite`;
     const { data: link, error } = await admin.auth.admin.generateLink({ type: "invite", email, options: { redirectTo, data: fullName ? { full_name: fullName } : undefined } });
     if (error || !link?.user || !link.properties?.action_link) {
       await audit(admin, { organization_id: orgId, user_id: actorId, action: "invite-user", entity: "organization_members", result: "error", trace_id: trace, after_state: { email, error: error?.message ?? null } });

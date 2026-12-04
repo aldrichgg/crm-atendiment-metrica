@@ -13,7 +13,8 @@ import "./index.css";
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { staleTime: 15_000, refetchOnWindowFocus: false, retry: 1 },
+    // "Não encontrado" e "sem permissão" não mudam ao repetir.
+    queries: { staleTime: 15_000, refetchOnWindowFocus: false, retry: (n, e) => n < 1 && !["NOT_FOUND", "FORBIDDEN"].includes((e as { code?: string })?.code ?? "") },
     mutations: { retry: false },
   },
 });

@@ -226,7 +226,7 @@ export function TeamPage() {
     <div className="flex h-full flex-col">
       <PageHeader
         title="Equipe"
-        description={`${team.data?.length ?? 0} membros em ${org?.name}`}
+        description={`${team.data?.length ?? 0} ${team.data?.length === 1 ? "membro" : "membros"} em ${org?.name}`}
         actions={
           <PermissionGuard permission="team.manage">
             <Button size="sm" onClick={() => setInvite(true)}>

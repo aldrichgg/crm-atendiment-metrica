@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { BarChart3, Bot, Building2, Clock, Download, FileDown, Headphones, Megaphone, Repeat2, Target, TrendingUp, Users, XCircle } from "lucide-react";
-import { toast } from "sonner";
+import { BarChart3, Bot, Building2, Clock, Download, Headphones, Megaphone, Repeat2, Target, TrendingUp, Users, XCircle } from "lucide-react";
 import { useSession } from "@/app/session";
 import { rangeFromPreset, type DateRange } from "@/services/analytics";
 import { ScrollPage } from "@/components/layout/AppShell";
@@ -49,13 +48,19 @@ export function ReportsPage() {
               { m: "Em atendimento humano (agora)", v: d.kpis.human_conversations },
             ] };
           case "commercial":
+            return { headers: [{ key: "m", label: "Métrica" }, { key: "v", label: "Valor" }], rows: [
+              { m: "Novos leads no período", v: d.kpis.new_leads },
+              { m: "Leads qualificados no período", v: d.kpis.qualified_leads },
+              { m: "Encaminhados ao especialista (agora)", v: d.kpis.forwarded_specialist },
+              { m: "Valor em pipeline aberto (R$)", v: d.kpis.pipeline_value },
+              ...d.funnel.map((f) => ({ m: `Etapa: ${f.stage}`, v: f.count })),
+            ] };
           case "conversions":
             return { headers: [{ key: "m", label: "Métrica" }, { key: "v", label: "Valor" }], rows: [
               { m: "Conversões no período", v: d.kpis.conversions },
               { m: "Perdas no período", v: d.kpis.lost },
               { m: "Taxa de conversão", v: d.kpis.conversion_rate === null ? "—" : pct(d.kpis.conversion_rate) },
               { m: "Valor convertido (R$)", v: d.kpis.won_value },
-              { m: "Valor em pipeline aberto (R$)", v: d.kpis.pipeline_value },
             ] };
           case "leads":
             return { headers: [{ key: "date", label: "Data" }, { key: "leads", label: "Novos leads" }, { key: "qualified", label: "Qualificados" }], rows: d.dailyLeads };
@@ -63,13 +68,14 @@ export function ReportsPage() {
             return { headers: [{ key: "source", label: "Origem" }, { key: "leads", label: "Leads" }, { key: "conversions", label: "Conversões" }], rows: d.sources };
           case "campaigns":
             return { headers: [{ key: "campaign", label: "Campanha" }, { key: "leads", label: "Leads" }, { key: "qualified", label: "Qualificados" }, { key: "conversions", label: "Conversões" }], rows: d.campaigns };
-          case "attendants":
           case "departments":
+            return { headers: [{ key: "name", label: "Departamento" }, { key: "conversations", label: "Em aberto" }, { key: "resolved", label: "Finalizadas" }], rows: d.departments };
+          case "attendants":
             return { headers: [{ key: "name", label: "Atendente" }, { key: "conversations", label: "Em atendimento" }, { key: "resolved", label: "Finalizadas" }], rows: d.attendants };
           case "agents":
             return { headers: [{ key: "name", label: "Agente" }, { key: "handled", label: "Conversas" }, { key: "qualified", label: "Qualificados" }, { key: "forwarded", label: "Encaminhados" }], rows: d.agents };
           case "followups":
-            return { headers: [{ key: "m", label: "Métrica" }, { key: "v", label: "Valor" }], rows: [{ m: "Follow-ups pendentes/agendados", v: d.kpis.followups_pending }, { m: "Tarefas vencidas", v: d.kpis.tasks_overdue }] };
+            return { headers: [{ key: "m", label: "Métrica" }, { key: "v", label: "Valor" }], rows: d.followupStatus.map((f) => ({ m: f.status, v: f.count })) };
           case "response":
             return { headers: [{ key: "m", label: "Métrica" }, { key: "v", label: "Valor" }], rows: [{ m: "Tempo médio de 1ª resposta", v: duration(d.kpis.avg_first_response_sec) }] };
           case "lost":
@@ -100,7 +106,7 @@ export function ReportsPage() {
           <div className="flex flex-wrap items-center gap-2 border-b border-border p-4">
             <div className="min-w-0 flex-1">
               <h2 className="flex items-center gap-2 text-[15px] font-semibold">
-                <BarChart3 className="h-4 w-4 text-primary dark:text-[#b48af7]" /> Relatório de {rep.label.toLowerCase()}
+                <BarChart3 className="h-4 w-4 text-primary dark:text-[#b48af7]" /> Relatório: {rep.label}
               </h2>
               <p className="text-xs text-muted-foreground">
                 Entidade base: {rep.entity} · {dateTime(range.from)} – {dateTime(range.to)}
@@ -111,9 +117,6 @@ export function ReportsPage() {
                 <Download /> CSV
               </Button>
             </PermissionGuard>
-            <Button size="sm" variant="ghost" onClick={() => toast.info("Exportação PDF com identidade visual Metrica IA ainda não implementada.", { description: "Será gerada no servidor para preservar o layout oficial." })}>
-              <FileDown /> PDF
-            </Button>
           </div>
           {!table ? (
             <LoadingSkeleton rows={5} className="p-4" />

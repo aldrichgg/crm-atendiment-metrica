@@ -134,6 +134,11 @@ async function conversationEvent(admin: SupabaseClient, conv: Json, a: { actorId
   await admin.from("crm_mensagens").insert({
     organization_id: conv.organization_id, conversation_id: conv.id, contact_id: conv.contact_id, direction: "outbound", sender_type: "system", sender_id: a.actorId, message_type: "event", content: a.text, status: "sent",
   });
+  // Também no histórico de atividades do contato.
+  await activity(admin, {
+    orgId: String(conv.organization_id), actorId: a.actorId, actor: await actorName(admin, a.actorId), type: a.type, description: a.text,
+    contactId: (conv.contact_id as string) ?? null, conversationId: String(conv.id),
+  });
 }
 
 const CONTACT_SELECT = "*, tags:crm_contato_tags(tag_id)";

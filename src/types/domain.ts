@@ -249,6 +249,8 @@ export interface Note {
   author_id: UUID;
   content: string;
   created_at: ISODate;
+  /** "chat" = nota interna escrita na conversa; ausente = anotação do contato. */
+  source?: "contact" | "chat";
 }
 
 export type TaskStatus = "pending" | "done";

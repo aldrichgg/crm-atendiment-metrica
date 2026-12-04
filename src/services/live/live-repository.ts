@@ -6,7 +6,7 @@
  * interface exibe o erro em vez de simular (docs/DEPLOYMENT.md).
  */
 import { GatewayError } from "@/types/api";
-import type { Agent, Automation, Connection, Contact, Department, Conversation, Message, Organization, Profile, RoleKey, Stage } from "@/types/domain";
+import type { Agent, Automation, Connection, Contact, Department, Conversation, Message, Note, Organization, Profile, RoleKey, Stage } from "@/types/domain";
 import type { BusinessHours, ContactListItem, CrmRepository, Ctx, ConversationView, InviteMemberResult, MediaLink } from "../repository";
 import { computeDashboard } from "../analytics";
 import { callGateway } from "./gateway";
@@ -17,9 +17,33 @@ const notImplemented = (what: string) => () => {
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function q<T = any>(p: PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T> {
+/** Mensagens das exceções levantadas pelas funções do banco (raise exception 'CÓDIGO'). */
+const DB_CODES: Record<string, string> = {
+  FORBIDDEN: "Você não tem permissão para esta ação.",
+  NOT_FOUND: "Registro não encontrado.",
+  CONFLICT: "Este registro foi alterado por outra pessoa. Atualize a página e tente de novo.",
+  NO_AGENT: "Esta conexão não tem um agente de IA configurado.",
+};
+
+/**
+ * Converte erros do banco em mensagens para o usuário. O texto técnico vai só para o console,
+ * nunca para a tela (link com ID inválido, registro removido etc.).
+ */
+export function dbError(error: { message: string; code?: string }): GatewayError {
+  console.error("[db]", error.code, error.message);
+  if (error.code === "PGRST116" || error.code === "22P02") return new GatewayError("NOT_FOUND", "Registro não encontrado. Ele pode ter sido removido ou o link está incorreto.");
+  if (DB_CODES[error.message]) return new GatewayError(error.message, DB_CODES[error.message]!);
+  if (error.message.startsWith("STAGE_IN_USE:")) return new GatewayError("STAGE_IN_USE", `Mova as oportunidades antes de remover a etapa: ${error.message.slice(13)}.`);
+  if (error.message === "INVALID_PAYLOAD") return new GatewayError("INVALID_PAYLOAD", "Dados inválidos. Revise os campos e tente de novo.");
+  if (error.code === "42501") return new GatewayError("FORBIDDEN", DB_CODES.FORBIDDEN!);
+  if (error.code === "23505") return new GatewayError("DUPLICATE", "Já existe um registro com esses dados.");
+  if (error.code === "23514" || error.code === "23502") return new GatewayError("INVALID_PAYLOAD", "Dados inválidos. Revise os campos e tente de novo.");
+  return new GatewayError("DB_ERROR", "Não foi possível concluir a operação. Tente novamente.");
+}
+
+async function q<T = any>(p: PromiseLike<{ data: unknown; error: { message: string; code?: string } | null }>): Promise<T> {
   const { data, error } = await p;
-  if (error) throw new GatewayError("DB_ERROR", error.message);
+  if (error) throw dbError(error);
   return data as T;
 }
 
@@ -93,7 +117,7 @@ const PRIORITY_RANK: Record<string, number> = { urgent: 0, high: 1, normal: 2, l
 async function countRows(table: string, filter: (b: any) => any): Promise<number> {
   // No supabase-js os filtros (.eq, .in…) só existem depois do .select().
   const { count, error } = await filter(db().from(table).select("id", { count: "exact", head: true }));
-  if (error) throw new GatewayError("DB_ERROR", error.message);
+  if (error) throw dbError(error);
   return count ?? 0;
 }
 
@@ -248,7 +272,8 @@ export const liveRepository: CrmRepository = {
     else query = query.neq("status", "resolved");
     if (f.tab === "mine") query = query.eq("assigned_user_id", ctx.userId);
     if (f.tab === "ai") query = query.eq("handling_mode", "ai");
-    if (f.tab === "waiting") query = query.eq("status", "waiting");
+    // Mesma regra do Dashboard: conversa aberta cuja última mensagem é do contato.
+    if (f.tab === "waiting") query = query.neq("status", "resolved").eq("last_message_sender", "contact");
     if (f.tab === "unassigned") query = query.is("assigned_user_id", null).neq("handling_mode", "ai");
     if (f.departmentId) query = query.eq("department_id", f.departmentId);
     if (f.assigneeId) query = query.eq("assigned_user_id", f.assigneeId);
@@ -273,6 +298,13 @@ export const liveRepository: CrmRepository = {
     let query = db().from("crm_mensagens").select("*").eq("organization_id", org(ctx)).eq("conversation_id", conversationId).order("created_at", { ascending: false }).limit(limit + 1);
     if (before) query = query.lt("created_at", before);
     const rows = await q<Message[]>(query);
+    // Nome do atendente nas bolhas: o banco guarda só sender_id.
+    const ids = [...new Set(rows.filter((m) => m.sender_type === "human" && m.sender_id).map((m) => m.sender_id as string))];
+    if (ids.length) {
+      const people = await q<{ id: string; full_name: string | null; email: string | null }[]>(db().from("profiles").select("id, full_name, email").in("id", ids));
+      const names = new Map(people.map((p) => [p.id, displayName(p)]));
+      for (const m of rows) if (m.sender_type === "human" && m.sender_id) m.sender_name = names.get(m.sender_id) ?? m.sender_name ?? null;
+    }
     return { items: rows.slice(0, limit).reverse(), hasMore: rows.length > limit };
   },
   async getMediaLink(ctx, messageId) {
@@ -345,7 +377,7 @@ export const liveRepository: CrmRepository = {
     if (cq.aiStatus) query = query.eq("ai_enabled", cq.aiStatus === "on");
     query = query.order(cq.sort.field, { ascending: cq.sort.dir === "asc" }).range((cq.page - 1) * cq.pageSize, cq.page * cq.pageSize - 1);
     const { data, error, count } = await query;
-    if (error) throw new GatewayError("DB_ERROR", error.message);
+    if (error) throw dbError(error);
     const items = (data ?? []).map(toContact) as ContactListItem[];
     // Coluna "Etapa": etapa da oportunidade em aberto mais recente de cada contato.
     if (items.length) {
@@ -367,10 +399,22 @@ export const liveRepository: CrmRepository = {
   },
   mergeContacts: notImplemented("Mesclagem de contatos"),
   async listNotes(ctx, contactId) {
-    const rows = await q<{ author: { full_name: string | null; email: string | null } | null }[]>(
+    const rows = await q<(Note & { author: { full_name: string | null; email: string | null } | null })[]>(
       db().from("crm_notas").select("*, author:profiles!crm_notas_author_profile_fkey(full_name, email)").eq("organization_id", org(ctx)).eq("contact_id", contactId).order("created_at", { ascending: false }),
     );
-    return rows.map(({ author, ...n }) => ({ ...n, author_name: author ? displayName(author) : "Sistema" })) as never;
+    const notes = rows.map(({ author, ...n }) => ({ ...n, source: "contact", author_name: author ? displayName(author) : "Sistema" }));
+    // Notas internas escritas no chat também aparecem nas anotações do contato.
+    const chat = await q<{ id: string; organization_id: string; contact_id: string; sender_id: string | null; content: string | null; created_at: string }[]>(
+      db().from("crm_mensagens").select("id, organization_id, contact_id, sender_id, content, created_at").eq("organization_id", org(ctx)).eq("contact_id", contactId).eq("message_type", "note").order("created_at", { ascending: false }).limit(50),
+    );
+    const ids = [...new Set(chat.map((m) => m.sender_id).filter(Boolean) as string[])];
+    const people = ids.length ? await q<{ id: string; full_name: string | null; email: string | null }[]>(db().from("profiles").select("id, full_name, email").in("id", ids)) : [];
+    const names = new Map(people.map((p) => [p.id, displayName(p)]));
+    const fromChat = chat.map((m) => ({
+      id: m.id, organization_id: m.organization_id, contact_id: m.contact_id, author_id: m.sender_id ?? "", content: m.content ?? "", created_at: m.created_at,
+      source: "chat", author_name: (m.sender_id && names.get(m.sender_id)) || "Equipe",
+    }));
+    return [...notes, ...fromChat].sort((a, b) => b.created_at.localeCompare(a.created_at)) as never;
   },
   async addNote(ctx, contactId, content) {
     await q(db().from("crm_notas").insert({ organization_id: org(ctx), contact_id: contactId, content }));
@@ -406,7 +450,10 @@ export const liveRepository: CrmRepository = {
   async createOpportunity(ctx, input) {
     return q(db().from("crm_oportunidades").insert({ ...input, organization_id: org(ctx) }).select().single());
   },
-  saveStages: notImplemented("Edição de etapas"),
+  async saveStages(_ctx, pipelineId, stages) {
+    const payload = stages.map((s) => ({ id: s.id, name: s.name.trim(), color: s.color, kind: s.kind }));
+    return q(db().rpc("crm_save_stages", { p_pipeline: pipelineId, p_stages: payload }));
+  },
 
   async listTasks(ctx) {
     return q(db().from("crm_tarefas").select("*").eq("organization_id", org(ctx)).order("due_at"));
@@ -449,7 +496,7 @@ export const liveRepository: CrmRepository = {
     const pipeId = pipe[0]?.id;
     const byPipe = <T,>(table: string) =>
       pipeId ? q<T[]>(db().from(table).select("*").eq("organization_id", o).eq("pipeline_id", pipeId)) : Promise.resolve([] as T[]);
-    const [contacts, conversations, messages, opportunities, stages, followups, tasks, members, agents] = await Promise.all([
+    const [contacts, conversations, messages, opportunities, stages, followups, tasks, members, agents, departments] = await Promise.all([
       q(db().from("crm_contatos").select(CONTACT).eq("organization_id", o)).then((r: unknown[]) => r.map(toContact)),
       q(db().from("crm_conversas").select("*").eq("organization_id", o)),
       q(db().from("crm_mensagens").select("*").eq("organization_id", o).gte("created_at", range.from).lte("created_at", range.to).limit(20000)),
@@ -459,10 +506,11 @@ export const liveRepository: CrmRepository = {
       q(db().from("crm_tarefas").select("*").eq("organization_id", o)),
       q<{ user_id: string }[]>(db().from("organization_members").select("user_id").eq("organization_id", o)),
       q(db().from("crm_agentes").select("*").eq("organization_id", o)),
+      q(db().from("crm_departamentos").select("id, name").eq("organization_id", o)),
     ]);
     const ids = members.map((m) => m.user_id);
     const profiles = ids.length ? (await q<Profile[]>(db().from("profiles").select("*").in("id", ids))).map(named) : [];
-    return computeDashboard({ contacts, conversations, messages, opportunities, stages, followups, tasks, profiles, agents } as never, range, filters);
+    return computeDashboard({ contacts, conversations, messages, opportunities, stages, followups, tasks, profiles, agents, departments } as never, range, filters);
   },
 
   async getPlatformOverview() {

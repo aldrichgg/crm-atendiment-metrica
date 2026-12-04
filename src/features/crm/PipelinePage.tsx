@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams, Navigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { GripVertical, Plus, Search, Settings2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -255,6 +255,8 @@ export function PipelinePage() {
   const openOpp: OppView | null = (openId && opps.data?.find((o) => o.id === openId)) || null;
 
   if (pipelines.isError) return <ErrorState error={pipelines.error} onRetry={() => pipelines.refetch()} />;
+  // Link com funil inexistente (ou ID inválido): volta ao funil padrão em vez de mostrar quadro vazio.
+  if (routeId && pipelines.data && !pipelines.data.some((p) => p.id === routeId)) return <Navigate to="/app/crm" replace />;
 
   return (
     <div className="flex h-full flex-col">

@@ -13,7 +13,7 @@
  *  - 1ª resposta: intervalo entre a 1ª mensagem inbound da conversa e a 1ª outbound
  *    seguinte (IA ou humano), para conversas abertas no período.
  */
-import type { Contact, Conversation, Followup, Message, Opportunity, Profile, Stage, Task, Agent } from "@/types/domain";
+import type { Contact, Conversation, Department, Followup, Message, Opportunity, Profile, Stage, Task, Agent } from "@/types/domain";
 import { endOfDay, format, startOfDay, startOfMonth, endOfMonth, subDays, subMonths, eachDayOfInterval } from "date-fns";
 
 export type RangePreset = "today" | "yesterday" | "7d" | "30d" | "month" | "prev_month" | "custom";
@@ -69,6 +69,9 @@ export interface DashboardData {
   funnel: { stage: string; count: number; color: string }[];
   sources: { source: string; leads: number; conversions: number }[];
   attendants: { name: string; conversations: number; resolved: number }[];
+  departments: { name: string; conversations: number; resolved: number }[];
+  /** Situação dos follow-ups (todas as datas). */
+  followupStatus: { status: string; count: number }[];
   aiVsHuman: { name: string; value: number }[];
   hourly: { hour: string; messages: number }[];
   lostReasons: { reason: string; count: number }[];
@@ -89,6 +92,7 @@ export interface AnalyticsInput {
   tasks: Task[];
   profiles: Profile[];
   agents: Agent[];
+  departments?: Department[];
 }
 
 const inRange = (iso: string | null | undefined, r: DateRange) => !!iso && iso >= r.from && iso <= r.to;
@@ -197,10 +201,10 @@ export function computeDashboard(input: AnalyticsInput, range: DateRange, filter
   const campaigns = [...campMap].map(([campaign, v]) => ({ campaign, ...v })).sort((a, b) => b.leads - a.leads);
 
   const convsInRange = d.conversations.filter((c) => inRange(c.last_message_at, range) || inRange(c.opened_at, range));
+  // Perfis já são só os membros da organização (inclui admins que também atendem).
   const attendants = d.profiles
-    .filter((p) => !p.is_platform_admin)
     .map((p) => ({
-      name: p.full_name.split(" ")[0]!,
+      name: p.full_name.trim() || "Atendente",
       conversations: convsInRange.filter((c) => c.assigned_user_id === p.id && c.handling_mode === "human").length,
       resolved: convsInRange.filter((c) => c.assigned_user_id === p.id && c.status === "resolved").length,
     }))
@@ -240,12 +244,35 @@ export function computeDashboard(input: AnalyticsInput, range: DateRange, filter
 
   const nowIso = now.toISOString();
   const openConvs = d.conversations.filter((c) => c.status !== "resolved");
-  const agents = d.agents.map((a) => ({
-    name: a.name.replace(/ — .*/, ""),
-    handled: convsInRange.filter((c) => c.agent_id === a.id).length,
-    qualified: oppsCreated.filter(isQualified).length,
-    forwarded: forwardedStage ? d.opportunities.filter((o) => o.stage_id === forwardedStage.id).length : 0,
-  }));
+  // Por agente: oportunidades de contatos cujas conversas passaram por ele.
+  const agents = d.agents.map((a) => {
+    const contactsOfAgent = new Set(d.conversations.filter((c) => c.agent_id === a.id).map((c) => c.contact_id));
+    return {
+      name: a.name.replace(/ — .*/, ""),
+      handled: convsInRange.filter((c) => c.agent_id === a.id).length,
+      qualified: oppsCreated.filter((o) => isQualified(o) && contactsOfAgent.has(o.contact_id)).length,
+      forwarded: forwardedStage ? d.opportunities.filter((o) => o.stage_id === forwardedStage.id && contactsOfAgent.has(o.contact_id)).length : 0,
+    };
+  });
+
+  const depName = new Map((d.departments ?? []).map((x) => [x.id, x.name]));
+  const depMap = new Map<string, { conversations: number; resolved: number }>();
+  convsInRange.forEach((c) => {
+    const k = c.department_id ? (depName.get(c.department_id) ?? "Departamento removido") : "Sem departamento";
+    const e = depMap.get(k) ?? { conversations: 0, resolved: 0 };
+    if (c.status === "resolved") e.resolved++;
+    else e.conversations++;
+    depMap.set(k, e);
+  });
+  const departments = [...depMap].map(([name, v]) => ({ name, ...v })).sort((a, b) => b.conversations + b.resolved - (a.conversations + a.resolved));
+
+  const FOLLOWUP_STATUS: Record<string, string> = { pending: "Pendentes", scheduled: "Agendados", sent: "Enviados", paused: "Pausados", cancelled: "Cancelados", failed: "Com falha", done: "Concluídos", completed: "Concluídos" };
+  const fuMap = new Map<string, number>();
+  d.followups.forEach((f) => {
+    const k = FOLLOWUP_STATUS[f.status] ?? f.status;
+    fuMap.set(k, (fuMap.get(k) ?? 0) + 1);
+  });
+  const followupStatus = [...fuMap].map(([status, count]) => ({ status, count }));
 
   return {
     generated_at: nowIso,
@@ -274,6 +301,8 @@ export function computeDashboard(input: AnalyticsInput, range: DateRange, filter
     funnel,
     sources,
     attendants,
+    departments,
+    followupStatus,
     aiVsHuman: [
       { name: "IA", value: ai },
       { name: "Humano", value: human },

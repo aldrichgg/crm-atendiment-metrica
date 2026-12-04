@@ -46,7 +46,9 @@ export function CalendarPage() {
   const move = (dir: 1 | -1) =>
     setCursor((c) => (view === "day" ? (dir > 0 ? addDays(c, 1) : subDays(c, 1)) : view === "month" ? (dir > 0 ? addMonths(c, 1) : subMonths(c, 1)) : dir > 0 ? addWeeks(c, 1) : subWeeks(c, 1)));
 
-  const title = view === "day" ? format(cursor, "EEEE, d 'de' MMMM", { locale: ptBR }) : view === "month" ? format(cursor, "MMMM 'de' yyyy", { locale: ptBR }) : `${format(days[0]!, "d MMM", { locale: ptBR })} – ${format(days[days.length - 1]!, "d MMM yyyy", { locale: ptBR })}`;
+  const rawTitle = view === "day" ? format(cursor, "EEEE, d 'de' MMMM", { locale: ptBR }) : view === "month" ? format(cursor, "MMMM 'de' yyyy", { locale: ptBR }) : `${format(days[0]!, "d MMM", { locale: ptBR })} – ${format(days[days.length - 1]!, "d MMM yyyy", { locale: ptBR })}`;
+  // Só a primeira letra maiúscula ("Sexta-feira, 4 de dezembro"), sem afetar o "de".
+  const title = rawTitle.charAt(0).toUpperCase() + rawTitle.slice(1);
 
   const EventChip = ({ e }: { e: Ev }) => (
     <div className={cn("flex items-center gap-1 truncate rounded-[6px] border-l-2 px-1.5 py-1 text-[11px]", e.kind === "followup" ? "border-accent bg-accent/10" : "border-primary bg-primary/10", e.done && "opacity-50 line-through")} title={e.title}>
@@ -68,7 +70,7 @@ export function CalendarPage() {
           </span>
         }
         actions={
-          <Button size="sm" onClick={() => setNewAt(addDays(startOfDay(new Date()), 1))}>
+          <Button size="sm" onClick={() => setNewAt(new Date(addDays(startOfDay(new Date()), 1).getTime() + 9 * 3600_000))}>
             <Plus /> Novo compromisso
           </Button>
         }
@@ -85,7 +87,7 @@ export function CalendarPage() {
               <ChevronRight />
             </Button>
           </div>
-          <span className="text-sm font-semibold capitalize">{view !== "list" && title}</span>
+          <span className="text-sm font-semibold">{view !== "list" && title}</span>
           <div className="ml-auto inline-flex rounded-sm bg-surface-elevated p-0.5">
             {(["day", "week", "month", "list"] as View[]).map((v) => (
               <button key={v} onClick={() => setView(v)} className={cn("h-7 rounded-[6px] px-2.5 text-xs font-medium text-muted-foreground", view === v && "bg-surface text-foreground shadow-soft")}>

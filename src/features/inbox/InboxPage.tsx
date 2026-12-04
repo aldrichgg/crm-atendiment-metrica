@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { MessagesSquare } from "lucide-react";
@@ -42,6 +42,9 @@ export function InboxPage() {
   const { ctx } = useSession();
   const desktop = useMediaQuery("(min-width: 1024px)");
   const [detailsOpen, setDetailsOpen] = useLocalState("metrica.inbox.details", true);
+  // No celular a ficha é uma gaveta que só abre quando pedida (estado separado do desktop).
+  const [mobileDetails, setMobileDetails] = useState(false);
+  useEffect(() => setMobileDetails(false), [conversationId]);
   const select = useCallback((id: string) => navigate(`/app/inbox/${id}`), [navigate]);
   const conv = useQuery({ queryKey: qk.conversation(ctx.orgId, conversationId ?? ""), queryFn: () => repo.getConversation(ctx, conversationId!), enabled: !!conversationId });
   const contactId = conv.data?.contact_id;
@@ -51,16 +54,16 @@ export function InboxPage() {
     return (
       <div className="h-full">
         {conversationId ? (
-          <ChatPanel conversationId={conversationId} onBack={() => navigate("/app/inbox")} detailsOpen={false} onToggleDetails={() => setDetailsOpen(true)} />
+          <ChatPanel conversationId={conversationId} onBack={() => navigate("/app/inbox")} detailsOpen={false} onToggleDetails={() => setMobileDetails(true)} />
         ) : (
           <ConversationList onSelect={select} />
         )}
-        <DialogPrimitive.Root open={!!conversationId && detailsOpen && !desktop && !!contactId} onOpenChange={setDetailsOpen}>
+        <DialogPrimitive.Root open={!!conversationId && mobileDetails && !!contactId} onOpenChange={setMobileDetails}>
           <DialogPrimitive.Portal>
             <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50" />
             <DialogPrimitive.Content className="fixed inset-y-0 right-0 z-50 w-full max-w-md bg-background shadow-pop" aria-describedby={undefined}>
               <DialogPrimitive.Title className="sr-only">Informações do cliente</DialogPrimitive.Title>
-              {contactId && <ContactDetails contactId={contactId} onClose={() => setDetailsOpen(false)} />}
+              {contactId && <ContactDetails contactId={contactId} onClose={() => setMobileDetails(false)} />}
             </DialogPrimitive.Content>
           </DialogPrimitive.Portal>
         </DialogPrimitive.Root>
@@ -85,7 +88,11 @@ export function InboxPage() {
         <>
           <ResizeHandle />
           <Panel id="details" order={3} defaultSize={24} minSize={20} maxSize={36} className="bg-sidebar/40">
-            {contactId ? <ContactDetails contactId={contactId} onClose={() => setDetailsOpen(false)} /> : <EmptyState icon={MessagesSquare} title="Carregando…" compact />}
+            {contactId ? (
+              <ContactDetails contactId={contactId} onClose={() => setDetailsOpen(false)} />
+            ) : (
+              <EmptyState icon={MessagesSquare} title={conv.isError ? "Conversa não encontrada" : "Carregando…"} compact />
+            )}
           </Panel>
         </>
       )}

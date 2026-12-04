@@ -1,6 +1,7 @@
 /**
  * Hooks de consulta. Toda chave inclui o orgId — o cache nunca mistura organizações.
  */
+import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useSession } from "@/app/session";
@@ -124,10 +125,18 @@ export function errorMessage(e: unknown) {
  */
 export function useAction<TArgs, TResult = unknown>(
   fn: (args: TArgs) => Promise<TResult>,
-  opts: { success?: string | ((r: TResult, a: TArgs) => string); invalidate?: QueryKey[]; onSuccess?: (r: TResult, a: TArgs) => void; onError?: (e: unknown, a: TArgs) => void } = {},
+  opts: {
+    success?: string | ((r: TResult, a: TArgs) => string);
+    invalidate?: QueryKey[];
+    onSuccess?: (r: TResult, a: TArgs) => void;
+    onError?: (e: unknown, a: TArgs) => void;
+    /** Ignora novos disparos enquanto um está em andamento (clique duplo). */
+    exclusive?: boolean;
+  } = {},
 ) {
   const qc = useQueryClient();
-  return useMutation({
+  const busy = useRef(false);
+  const m = useMutation({
     mutationFn: fn,
     retry: false,
     onSuccess: (r, a) => {
@@ -140,5 +149,17 @@ export function useAction<TArgs, TResult = unknown>(
       toast.error(errorMessage(e), { description: ge?.trace_id ? `Rastreio: ${ge.trace_id}` : undefined });
       opts.onError?.(e, a);
     },
+    onSettled: () => {
+      busy.current = false;
+    },
   });
+  if (!opts.exclusive) return m;
+  return {
+    ...m,
+    mutate: ((...args: Parameters<typeof m.mutate>) => {
+      if (busy.current) return;
+      busy.current = true;
+      m.mutate(...args);
+    }) as typeof m.mutate,
+  };
 }

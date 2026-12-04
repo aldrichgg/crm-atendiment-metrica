@@ -4,7 +4,8 @@
  */
 import { NavLink, Outlet, Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Building2, CreditCard, LayoutDashboard, LogOut, Plug, Settings, Shield, Users, MessageSquare, Bot, Wifi } from "lucide-react";
+import { ArrowLeft, Building2, CreditCard, LayoutDashboard, LogOut, Menu, Plug, Settings, Shield, Users, MessageSquare, Bot, Wifi, X } from "lucide-react";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useState } from "react";
 import { useSession } from "@/app/session";
 import { BrandLogo } from "@/components/brand/BrandLogo";
@@ -34,33 +35,69 @@ const NAV = [
   { to: "/admin/settings", label: "Configurações globais", icon: Settings },
 ];
 
-export function AdminLayout() {
+function AdminNav({ onNavigate }: { onNavigate?: () => void }) {
   const { signOut } = useSession();
   const navigate = useNavigate();
   return (
-    <div className="flex h-full">
+    <>
+      <div className="mx-3 mb-2 flex items-center gap-2 rounded-sm border border-primary/30 bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary dark:text-[#b48af7]">
+        <Shield className="h-3.5 w-3.5" /> Administração da plataforma
+      </div>
+      <nav className="flex-1 space-y-px px-2">
+        {NAV.map((n) => (
+          <NavLink
+            key={n.to}
+            to={n.to}
+            onClick={onNavigate}
+            className={({ isActive }) => cn("flex h-9 items-center gap-2.5 rounded-sm px-2 text-[13px] font-medium text-muted-foreground hover:bg-surface-elevated hover:text-foreground md:h-8", isActive && "bg-selected text-foreground")}
+          >
+            <n.icon className="h-4 w-4" /> {n.label}
+          </NavLink>
+        ))}
+      </nav>
+      <div className="space-y-1 border-t border-border p-2">
+        <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => navigate("/select-organization")}>
+          <ArrowLeft /> Ambientes de clientes
+        </Button>
+        <Button variant="ghost" size="sm" className="w-full justify-start text-danger" onClick={() => void signOut().then(() => navigate("/login"))}>
+          <LogOut /> Sair
+        </Button>
+      </div>
+    </>
+  );
+}
+
+export function AdminLayout() {
+  const [menuOpen, setMenuOpen] = useState(false);
+  return (
+    <div className="flex h-full flex-col md:flex-row">
+      {/* Celular: barra superior com menu */}
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-sidebar px-2 md:hidden">
+        <Button variant="ghost" size="icon" aria-label="Abrir menu" onClick={() => setMenuOpen(true)}>
+          <Menu className="h-5 w-5" />
+        </Button>
+        <BrandLogo size={22} showProduct={false} />
+      </header>
+      <DialogPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50 md:hidden" />
+          <DialogPrimitive.Content className="fixed inset-y-0 left-0 z-50 flex w-[272px] max-w-[85vw] flex-col bg-sidebar shadow-pop md:hidden" aria-describedby={undefined}>
+            <DialogPrimitive.Title className="sr-only">Menu da administração</DialogPrimitive.Title>
+            <div className="flex h-12 items-center justify-between px-3">
+              <BrandLogo size={22} showProduct={false} />
+              <Button variant="ghost" size="icon" aria-label="Fechar menu" onClick={() => setMenuOpen(false)}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <AdminNav onNavigate={() => setMenuOpen(false)} />
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
       <aside className="hidden w-[248px] shrink-0 flex-col border-r border-border bg-sidebar md:flex">
         <div className="flex h-14 items-center px-3">
           <BrandLogo size={26} showProduct={false} />
         </div>
-        <div className="mx-3 mb-2 flex items-center gap-2 rounded-sm border border-primary/30 bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary dark:text-[#b48af7]">
-          <Shield className="h-3.5 w-3.5" /> Administração da plataforma
-        </div>
-        <nav className="flex-1 space-y-px px-2">
-          {NAV.map((n) => (
-            <NavLink key={n.to} to={n.to} className={({ isActive }) => cn("flex h-8 items-center gap-2.5 rounded-sm px-2 text-[13px] font-medium text-muted-foreground hover:bg-surface-elevated hover:text-foreground", isActive && "bg-selected text-foreground")}>
-              <n.icon className="h-4 w-4" /> {n.label}
-            </NavLink>
-          ))}
-        </nav>
-        <div className="space-y-1 border-t border-border p-2">
-          <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => navigate("/select-organization")}>
-            <ArrowLeft /> Ambientes de clientes
-          </Button>
-          <Button variant="ghost" size="sm" className="w-full justify-start text-danger" onClick={() => void signOut().then(() => navigate("/login"))}>
-            <LogOut /> Sair
-          </Button>
-        </div>
+        <AdminNav />
       </aside>
       <main className="min-w-0 flex-1 overflow-y-auto">
         <Outlet />

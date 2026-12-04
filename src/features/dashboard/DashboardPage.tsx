@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { format } from "date-fns";
 import { useQuery } from "@tanstack/react-query";
 import { Area, AreaChart, Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis, CartesianGrid } from "recharts";
 import { AlertTriangle, Bot, CheckCircle2, Clock, DollarSign, Hourglass, ListTodo, MessageSquareText, Repeat2, Send, Sparkles, Target, TrendingUp, Trophy, User, UserPlus, Users, XCircle, CalendarRange } from "lucide-react";
@@ -27,11 +28,13 @@ const PRESETS: { key: RangePreset; label: string }[] = [
   { key: "prev_month", label: "Mês anterior" },
 ];
 
-const SOURCES = ["Meta Ads", "Google", "Orgânico", "Indicação", "Site"];
+const SOURCES = ["Meta Ads", "Google", "Orgânico", "Indicação", "Site", "Manual", "Não informado"];
 
 export function PeriodFilter({ range, onChange }: { range: DateRange; onChange: (r: DateRange) => void }) {
-  const [from, setFrom] = useState(range.from.slice(0, 10));
-  const [to, setTo] = useState(range.to.slice(0, 10));
+  // Data no fuso local: cortar o ISO (UTC) mostrava o dia seguinte depois das 21h.
+  const day = (iso: string) => format(new Date(iso), "yyyy-MM-dd");
+  const [from, setFrom] = useState(day(range.from));
+  const [to, setTo] = useState(day(range.to));
   return (
     <div className="flex flex-wrap items-center gap-1">
       <div className="inline-flex flex-wrap rounded-sm bg-surface-elevated p-0.5">
@@ -45,7 +48,13 @@ export function PeriodFilter({ range, onChange }: { range: DateRange; onChange: 
           </button>
         ))}
       </div>
-      <Popover>
+      <Popover
+        onOpenChange={(open) => {
+          if (!open) return;
+          setFrom(day(range.from));
+          setTo(day(range.to));
+        }}
+      >
         <PopoverTrigger asChild>
           <Button size="sm" variant={range.preset === "custom" ? "secondary" : "ghost"}>
             <CalendarRange /> Personalizado
@@ -163,16 +172,16 @@ export function DashboardPage() {
               <MetricCard label="Valor convertido" value={money(k.won_value)} icon={DollarSign} tone="success" definition="Soma do valor estimado das oportunidades ganhas no período." />
               <MetricCard label="Valor do pipeline" value={moneyCompact(k.pipeline_value)} hint="Oportunidades em aberto" icon={TrendingUp} tone="accent" />
               <MetricCard label="Encaminhados ao especialista" value={int(k.forwarded_specialist)} icon={Send} tone="accent" definition="Oportunidades atualmente na etapa 'Encaminhado ao especialista'." />
-              <MetricCard label="Atendimentos abertos" value={int(k.open_conversations)} icon={MessageSquareText} />
-              <MetricCard label="Aguardando resposta" value={int(k.waiting_reply)} icon={Hourglass} tone={k.waiting_reply > 0 ? "warning" : "default"} definition="Conversas abertas cuja última mensagem é do cliente." />
-              <MetricCard label="Atendimentos por IA" value={int(k.ai_conversations)} icon={Bot} tone="primary" />
-              <MetricCard label="Atendimentos humanos" value={int(k.human_conversations)} icon={User} />
+              <MetricCard label="Atendimentos abertos" value={int(k.open_conversations)} hint="Agora" icon={MessageSquareText} definition="Situação atual; não muda com o período escolhido." />
+              <MetricCard label="Aguardando resposta" value={int(k.waiting_reply)} icon={Hourglass} tone={k.waiting_reply > 0 ? "warning" : "default"} hint="Agora" definition="Conversas abertas cuja última mensagem é do cliente. Situação atual; não muda com o período escolhido." />
+              <MetricCard label="Atendimentos por IA" value={int(k.ai_conversations)} hint="Agora" icon={Bot} tone="primary" definition="Conversas abertas com a IA. Situação atual; não muda com o período escolhido." />
+              <MetricCard label="Atendimentos humanos" value={int(k.human_conversations)} hint="Agora" icon={User} definition="Conversas abertas com um atendente. Situação atual; não muda com o período escolhido." />
               <MetricCard label="Finalizados" value={int(k.resolved_conversations)} icon={CheckCircle2} />
               <MetricCard label="1ª resposta (média)" value={duration(k.avg_first_response_sec)} icon={Clock} definition="Intervalo entre a 1ª mensagem do cliente e a 1ª resposta (IA ou humano), em conversas abertas no período." />
               <MetricCard label="Follow-ups pendentes" value={int(k.followups_pending)} icon={Repeat2} tone={k.followups_pending ? "warning" : "default"} />
               <MetricCard label="Tarefas vencidas" value={int(k.tasks_overdue)} icon={ListTodo} tone={k.tasks_overdue ? "danger" : "default"} />
               <MetricCard label="Leads perdidos" value={int(k.lost)} icon={XCircle} tone={k.lost ? "danger" : "default"} />
-              <MetricCard label="Tempo médio de atendimento" value="—" hint="Requer eventos de início/fim reais" icon={Clock} definition="Será calculado a partir de crm_eventos_atendimento no ambiente real." />
+              <MetricCard label="Tempo médio de atendimento" value="—" hint="Em breve" icon={Clock} definition="Ainda não calculado." />
             </section>
 
             <div className="grid gap-4 xl:grid-cols-3">

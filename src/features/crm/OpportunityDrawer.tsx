@@ -174,7 +174,7 @@ export function OpportunityDrawer({ opp, stages, onClose, onMoveStage }: { opp: 
                   <div key={n.id} className="rounded-sm border border-border p-3">
                     <p className="whitespace-pre-wrap text-[13px]">{n.content}</p>
                     <p className="mt-1 text-[11px] text-muted-foreground">
-                      {n.author_name} · {relative(n.created_at)}
+                      {n.author_name}{n.source === "chat" ? " · nota do chat" : ""} · {relative(n.created_at)}
                     </p>
                   </div>
                 ))}

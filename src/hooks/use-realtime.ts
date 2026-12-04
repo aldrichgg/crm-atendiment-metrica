@@ -15,7 +15,8 @@ export function useRealtimeSync(orgId: string | null) {
       switch (e.table) {
         case "crm_mensagens":
           if (e.conversationId) inv(["messages", orgId, e.conversationId]);
-          inv(["conversations", orgId]);
+          // Notas internas do chat aparecem nas anotações e no histórico do contato.
+          inv(["conversations", orgId], ["contact", orgId]);
           break;
         case "crm_conversas":
           inv(["conversations", orgId], ["conversation", orgId], ["dashboard", orgId], ["agents", orgId]);

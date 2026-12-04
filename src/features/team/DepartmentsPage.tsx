@@ -74,7 +74,7 @@ export function DepartmentsPage() {
                         <UserAvatar key={m.id} name={m.profile.full_name} size="sm" availability={m.availability} className="ring-2 ring-surface rounded-full" />
                       ))}
                     </div>
-                    <span className="text-xs text-muted-foreground">{members.length} membros</span>
+                    <span className="text-xs text-muted-foreground">{members.length} {members.length === 1 ? "membro" : "membros"}</span>
                     {d.agent_ids.map((id) => (
                       <Badge key={id} variant="primary" className="ml-auto">
                         <Bot /> {agents.data?.find((a) => a.id === id)?.name ?? "Agente"}
