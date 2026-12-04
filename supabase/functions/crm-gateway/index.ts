@@ -43,7 +43,8 @@ type Json = Record<string, unknown>;
 // Ação → permissão exigida, rota no n8n e validador de payload
 const ACTIONS: Record<string, { permission: string; path: string; rate: number; validate: (p: Json) => string | null }> = {
   "send-message": { permission: "inbox.reply", path: "send-message", rate: 60, validate: (p) => (isUuid(p.conversation_id) && isUuid(p.client_message_id) && typeof p.content === "string" && p.content.length > 0 && p.content.length <= 4096 ? null : "payload inválido") },
-  "send-media": { permission: "inbox.reply", path: "send-media", rate: 30, validate: (p) => (isUuid(p.conversation_id) && isUuid(p.client_message_id) && typeof p.media === "object" ? null : "payload inválido") },
+  // Anexos e áudios usam o mesmo webhook do texto; o arquivo já está no Storage (enviado pelo navegador).
+  "send-media": { permission: "inbox.reply", path: "send-message", rate: 30, validate: validateMedia },
   "mark-as-read": { permission: "inbox.view", path: "mark-as-read", rate: 120, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
   takeover: { permission: "inbox.takeover", path: "takeover", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
   "release-ai": { permission: "inbox.takeover", path: "release-ai", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
@@ -77,6 +78,24 @@ const ACTIONS: Record<string, { permission: string; path: string; rate: number; 
 };
 
 const INVITABLE_ROLES = ["org_admin", "manager", "agent", "specialist"]; // nunca "superadmin"
+
+const OUTBOUND_TYPES = ["image", "video", "audio", "document"];
+const MAX_OUTBOUND_BYTES = 16 * 1024 * 1024; // limite do WhatsApp para mídia comum
+const OUTBOUND_URL_TTL = 15 * 60; // tempo para o WhatsApp baixar o arquivo
+
+function validateMedia(p: Json): string | null {
+  if (!isUuid(p.conversation_id) || !isUuid(p.client_message_id)) return "payload inválido";
+  if (!OUTBOUND_TYPES.includes(String(p.message_type))) return "Tipo de arquivo inválido.";
+  if (p.content != null && (typeof p.content !== "string" || p.content.length > 1024)) return "Legenda muito longa (até 1024 caracteres).";
+  const m = p.media as Json | undefined;
+  if (!m || typeof m !== "object") return "Arquivo ausente.";
+  if (typeof m.path !== "string" || m.path.length > 300 || m.path.includes("..")) return "Arquivo inválido.";
+  if (typeof m.mimetype !== "string" || m.mimetype.length > 120) return "Tipo de arquivo inválido.";
+  if (typeof m.filename !== "string" || !m.filename.trim() || m.filename.length > 200) return "Nome de arquivo inválido.";
+  if (typeof m.size !== "number" || m.size <= 0) return "Arquivo vazio.";
+  if (m.size > MAX_OUTBOUND_BYTES) return "Arquivo maior que 16 MB.";
+  return null;
+}
 
 function validateInvite(p: Json): string | null {
   if (typeof p.email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email.trim()) || p.email.length > 254) return "E-mail inválido.";
@@ -199,9 +218,6 @@ Deno.serve(async (req) => {
   if (body.action === "transfer-conversations") return await transferConversations(admin, { orgId: body.organization_id!, actorId: u.user.id, payload, trace, h });
   if (body.action === "set-organization-status") return await setOrganizationStatus(admin, { actorId: u.user.id, payload, trace, h });
   if (body.action === "create-organization") return await createOrganization(admin, { actorId: u.user.id, payload, trace, h });
-  // Envio de arquivos ainda não tem rota no servidor de automações: responder claro em vez de 502.
-  if (body.action === "send-media") return fail(501, "NOT_AVAILABLE", "O envio de arquivos e áudios pelo CRM ainda não está disponível. Envie como texto por enquanto.", trace, h);
-
   const R = { ok, fail };
   const base = { orgId: body.organization_id!, actorId: u.user.id, payload, trace, h };
   if (body.action === "create-lead") return await createLead(admin, R, base);
@@ -256,6 +272,28 @@ Deno.serve(async (req) => {
     if (error) return fail(409, error.message.includes("NO_AGENT") ? "NO_AGENT" : "STATE_CONFLICT", "Não foi possível alterar o atendimento.", trace, h);
   }
 
+  // Anexo: o arquivo precisa estar na pasta de envios da própria organização.
+  // O WhatsApp baixa por um link temporário; o banco guarda só o caminho no Storage.
+  let forwardPayload: Json = payload;
+  if (body.action === "send-media") {
+    const m = payload.media as Json;
+    const path = String(m.path);
+    const conv = context.conversation as Json;
+    if (!path.startsWith(`${body.organization_id}/outbound/${conv.id}/`)) return fail(422, "INVALID_PAYLOAD", "Arquivo inválido.", trace, h);
+    const { data: signed, error: signErr } = await admin.storage.from(MEDIA_BUCKET).createSignedUrl(path, OUTBOUND_URL_TTL);
+    if (signErr || !signed?.signedUrl) return fail(422, "MEDIA_NOT_FOUND", "O arquivo não foi encontrado. Anexe de novo.", trace, h);
+    const meta = { path, mimetype: String(m.mimetype), filename: String(m.filename).trim(), size: Number(m.size) };
+    forwardPayload = {
+      conversation_id: payload.conversation_id,
+      client_message_id: payload.client_message_id,
+      message_type: payload.message_type,
+      content: typeof payload.content === "string" ? payload.content : "",
+      quoted_message_id: payload.quoted_message_id ?? null,
+      media: { url: signed.signedUrl, mimetype: meta.mimetype, filename: meta.filename },
+      media_meta: meta,
+    };
+  }
+
   // 7. Idempotência de envio: client_message_id único por organização
   if ((body.action === "send-message" || body.action === "send-media") && isUuid(payload.client_message_id)) {
     const { data: existing } = await admin
@@ -270,7 +308,7 @@ Deno.serve(async (req) => {
   // 8. Encaminha ao n8n com assinatura HMAC e timeout. Sem retentativa automática
   //    para ações que enviam mensagens (evita duplicidade).
   if (!N8N_BASE_URL || !N8N_WEBHOOK_SECRET) return fail(503, "NOT_CONFIGURED", "Integração não configurada.", trace, h);
-  const out = JSON.stringify({ action: body.action, organization_id: body.organization_id, user_id: u.user.id, trace_id: trace, payload, context, sent_at: new Date().toISOString() });
+  const out = JSON.stringify({ action: body.action, organization_id: body.organization_id, user_id: u.user.id, trace_id: trace, payload: forwardPayload, context, sent_at: new Date().toISOString() });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {

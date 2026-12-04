@@ -85,6 +85,7 @@ async function contactIdsInStage(orgId: string, stageId: string): Promise<string
 function narrow(current: string[] | null, next: string[]): string[] {
   return current ? current.filter((id) => next.includes(id)) : next;
 }
+const MAX_OUTBOUND_BYTES = 16 * 1024 * 1024;
 const PRIORITY_RANK: Record<string, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
 
 /** Conta linhas sem trazê-las (HEAD + count). */
@@ -278,8 +279,31 @@ export const liveRepository: CrmRepository = {
     return callGateway<MediaLink>("get-media", { message_id: messageId }, org(ctx));
   },
   async sendMessage(ctx, input) {
-    const action = input.message_type === "text" ? "send-message" : "send-media";
-    return callGateway<Message>(action, { ...input }, org(ctx));
+    if (input.message_type === "text") return callGateway<Message>("send-message", { ...input }, org(ctx));
+    // Anexo ou áudio: o arquivo vai primeiro para o Storage privado (pasta da organização e da conversa);
+    // o servidor confere o caminho e gera um link temporário só para o WhatsApp baixar.
+    const m = input.media;
+    if (!m?.url) throw new GatewayError("INVALID_PAYLOAD", "Arquivo ausente.");
+    if (m.size > MAX_OUTBOUND_BYTES) throw new GatewayError("MEDIA_TOO_LARGE", "Arquivo maior que 16 MB.");
+    const blob = await fetch(m.url).then((r) => r.blob());
+    const mimetype = m.mimetype || blob.type || "application/octet-stream";
+    const ext = (m.filename.includes(".") ? m.filename.split(".").pop() : mimetype.split("/")[1]?.split(";")[0])?.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 8) || "bin";
+    const path = `${org(ctx)}/outbound/${input.conversation_id}/${input.client_message_id}.${ext}`;
+    const { error } = await db().storage.from("crm-media").upload(path, blob, { contentType: mimetype, upsert: false });
+    // Reenvio da mesma mensagem: o arquivo já está lá.
+    if (error && !/exists|duplicate/i.test(error.message)) throw new GatewayError("UPLOAD_FAILED", "Não foi possível enviar o arquivo. Tente de novo.");
+    return callGateway<Message>(
+      "send-media",
+      {
+        conversation_id: input.conversation_id,
+        client_message_id: input.client_message_id,
+        message_type: input.message_type,
+        content: input.content,
+        quoted_message_id: input.quoted_message_id ?? null,
+        media: { path, mimetype, filename: m.filename, size: blob.size },
+      },
+      org(ctx),
+    );
   },
   async addInternalNote(ctx, conversationId, content) {
     // Notas internas são gravadas apenas no banco — nunca passam pelo WhatsApp.
