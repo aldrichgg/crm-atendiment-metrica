@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { MailPlus, MoreHorizontal, Users } from "lucide-react";
+import { Check, Copy, MailPlus, MoreHorizontal, Users } from "lucide-react";
 import { toast } from "sonner";
 import { useSession } from "@/app/session";
 import { ROLE_LABEL } from "@/config/permissions";
-import { useDepartments, useTeam } from "@/hooks/queries";
+import { qk, useAction, useDepartments, useTeam } from "@/hooks/queries";
+import { repo, type InviteMemberInput } from "@/services";
 import { PageHeader } from "@/components/common/Cards";
 import { DataTable, type Column } from "@/components/common/DataTable";
 import { EmptyState, ErrorState } from "@/components/common/States";
@@ -16,71 +17,145 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { duration, relative } from "@/lib/format";
-import type { RoleKey, TeamMember } from "@/types/domain";
+import type { TeamMember } from "@/types/domain";
+
+const INVITABLE_ROLES: InviteMemberInput["role"][] = ["org_admin", "manager", "agent", "specialist"];
+const NO_DEPARTMENT = "none";
 
 function InviteDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
+  const { ctx, org } = useSession();
   const deps = useDepartments();
+  const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<RoleKey>("agent");
+  const [role, setRole] = useState<InviteMemberInput["role"]>("agent");
+  const [department, setDepartment] = useState(NO_DEPARTMENT);
+  const [link, setLink] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const close = (v: boolean) => {
+    onOpenChange(v);
+    if (!v) {
+      setFullName("");
+      setEmail("");
+      setRole("agent");
+      setDepartment(NO_DEPARTMENT);
+      setLink(null);
+      setCopied(false);
+    }
+  };
+
+  const invite = useAction((input: InviteMemberInput) => repo.inviteMember(ctx, input), {
+    invalidate: [qk.team(ctx.orgId)],
+    onSuccess: (r) => {
+      if (r.status === "invited" && r.invite_link) {
+        setLink(r.invite_link);
+        return;
+      }
+      toast.success("Usuário adicionado à organização.", { description: "A conta já existia: ele entra com a senha que já usa." });
+      close(false);
+    },
+  });
+
+  const copy = async () => {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+    } catch {
+      toast.error("Não foi possível copiar. Selecione o link e copie manualmente.");
+    }
+  };
+
+  const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={close}>
       <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>Convidar usuário</DialogTitle>
-          <DialogDescription>O convite é enviado por e-mail via Supabase Auth (somente convidados acessam — sem cadastro público).</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-3">
-          <div className="space-y-1">
-            <Label>E-mail</Label>
-            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="pessoa@empresa.com" />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <Label>Perfil de acesso</Label>
-              <Select value={role} onValueChange={(v) => setRole(v as RoleKey)}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {(["org_admin", "manager", "agent", "specialist"] as RoleKey[]).map((r) => (
-                    <SelectItem key={r} value={r}>
-                      {ROLE_LABEL[r]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+        {link ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>Convite criado</DialogTitle>
+              <DialogDescription>
+                Envie este link para {email.trim()} (WhatsApp ou e-mail). Ao abrir, a pessoa define a senha e passa a acessar {org?.name}. O link vale por 1 hora; depois disso, convide de novo para gerar outro.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex gap-2">
+              <Input readOnly value={link} onFocus={(e) => e.currentTarget.select()} aria-label="Link do convite" />
+              <Button variant="secondary" onClick={copy}>
+                {copied ? <Check /> : <Copy />} {copied ? "Copiado" : "Copiar"}
+              </Button>
             </div>
-            <div className="space-y-1">
-              <Label>Departamento</Label>
-              <Select defaultValue={deps.data?.[0]?.id}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Selecione" />
-                </SelectTrigger>
-                <SelectContent>
-                  {deps.data?.map((d) => (
-                    <SelectItem key={d.id} value={d.id}>
-                      {d.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="secondary" onClick={() => onOpenChange(false)}>
-            Cancelar
-          </Button>
-          <Button
-            disabled={!/^\S+@\S+\.\S+$/.test(email)}
-            onClick={() => {
-              toast.success("Convite enviado.");
-              onOpenChange(false);
-            }}
-          >
-            Enviar convite
-          </Button>
-        </DialogFooter>
+            <DialogFooter>
+              <Button onClick={() => close(false)}>Concluir</Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>Convidar usuário</DialogTitle>
+              <DialogDescription>Gera um link de acesso para {org?.name}. Somente convidados acessam — não há cadastro público.</DialogDescription>
+            </DialogHeader>
+            <form
+              id="invite-form"
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!valid || invite.isPending) return;
+                invite.mutate({ email: email.trim(), role, full_name: fullName.trim() || undefined, department_id: department === NO_DEPARTMENT ? null : department });
+              }}
+            >
+              <div className="space-y-1">
+                <Label>Nome</Label>
+                <Input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Nome da pessoa (opcional)" maxLength={120} />
+              </div>
+              <div className="space-y-1">
+                <Label>E-mail</Label>
+                <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="pessoa@empresa.com" required />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label>Perfil de acesso</Label>
+                  <Select value={role} onValueChange={(v) => setRole(v as InviteMemberInput["role"])}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {INVITABLE_ROLES.map((r) => (
+                        <SelectItem key={r} value={r}>
+                          {ROLE_LABEL[r]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label>Departamento</Label>
+                  <Select value={department} onValueChange={setDepartment}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NO_DEPARTMENT}>Nenhum</SelectItem>
+                      {deps.data?.map((d) => (
+                        <SelectItem key={d.id} value={d.id}>
+                          {d.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            </form>
+            <DialogFooter>
+              <Button variant="secondary" onClick={() => close(false)}>
+                Cancelar
+              </Button>
+              <Button type="submit" form="invite-form" disabled={!valid || invite.isPending}>
+                {invite.isPending ? "Gerando convite…" : "Gerar convite"}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );

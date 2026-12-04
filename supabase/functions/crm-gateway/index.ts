@@ -46,7 +46,19 @@ const ACTIONS: Record<string, { permission: string; path: string; rate: number; 
   "update-agent-status": { permission: "agents.manage", path: "update-agent-status", rate: 10, validate: (p) => (isUuid(p.agent_id) ? null : "agent_id inválido") },
   "check-connection": { permission: "integrations.view", path: "check-connection", rate: 10, validate: () => null },
   "sync-contact": { permission: "contacts.edit", path: "sync-contact", rate: 20, validate: (p) => (isUuid(p.contact_id) ? null : "contact_id inválido") },
+  // Executada aqui mesmo (não vai ao n8n): cria o usuário no Supabase Auth e o vínculo com a organização.
+  "invite-user": { permission: "team.manage", path: "", rate: 10, validate: validateInvite },
 };
+
+const INVITABLE_ROLES = ["org_admin", "manager", "agent", "specialist"]; // nunca "superadmin"
+
+function validateInvite(p: Json): string | null {
+  if (typeof p.email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email.trim()) || p.email.length > 254) return "E-mail inválido.";
+  if (typeof p.role !== "string" || !INVITABLE_ROLES.includes(p.role)) return "Perfil de acesso inválido.";
+  if (p.full_name != null && (typeof p.full_name !== "string" || p.full_name.length > 120)) return "Nome inválido.";
+  if (p.department_id != null && !isUuid(p.department_id)) return "Departamento inválido.";
+  return null;
+}
 
 function isUuid(v: unknown): v is string {
   return typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
@@ -60,6 +72,11 @@ function cors(origin: string | null) {
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     Vary: "Origin",
   };
+}
+
+/** Origem confiável para o link do convite (nunca um valor arbitrário vindo do navegador). */
+function appOrigin(origin: string | null) {
+  return origin && ALLOWED_ORIGINS.includes(origin) ? origin : (ALLOWED_ORIGINS[0] ?? "");
 }
 
 function reply(status: number, body: Json, headers: Record<string, string>) {
@@ -121,6 +138,10 @@ Deno.serve(async (req) => {
 
   // 4. Rate limit
   if (await rateLimited(admin, u.user.id, body.action!, spec.rate)) return fail(429, "RATE_LIMITED", "Muitas solicitações. Aguarde um instante.", trace, h);
+
+  if (body.action === "invite-user") {
+    return await inviteUser(admin, { orgId: body.organization_id!, actorId: u.user.id, payload, origin: appOrigin(req.headers.get("origin")), trace, h });
+  }
 
   // 5. Resolução de contexto no servidor (não confiar no navegador)
   let context: Json = {};
@@ -193,3 +214,63 @@ Deno.serve(async (req) => {
     clearTimeout(timer);
   }
 });
+
+/**
+ * Convite de usuário para a organização.
+ * - Conta nova: cria o usuário (sem e-mail) e devolve o link de convite para o administrador enviar.
+ * - Conta que ainda não definiu senha: gera um link novo (o anterior expira em 1 h).
+ * - Conta já ativa: apenas vincula à organização; a pessoa entra com a senha que já tem.
+ */
+async function inviteUser(
+  admin: SupabaseClient,
+  a: { orgId: string; actorId: string; payload: Json; origin: string; trace: string; h: Record<string, string> },
+): Promise<Response> {
+  const { orgId, actorId, payload, origin, trace, h } = a;
+  const email = String(payload.email).trim().toLowerCase();
+  const role = String(payload.role);
+  const fullName = typeof payload.full_name === "string" ? payload.full_name.trim() : "";
+  const departmentId = isUuid(payload.department_id) ? payload.department_id : null;
+
+  const { data: org } = await admin.from("organizations").select("name").eq("id", orgId).maybeSingle();
+  if (!org) return fail(404, "NOT_FOUND", "Organização não encontrada.", trace, h);
+  if (departmentId) {
+    const { data: dep } = await admin.from("crm_departamentos").select("id").eq("id", departmentId).eq("organization_id", orgId).maybeSingle();
+    if (!dep) return fail(422, "INVALID_PAYLOAD", "Departamento não pertence à organização.", trace, h);
+  }
+
+  const escaped = email.replace(/[\\%_]/g, (c) => `\\${c}`);
+  const { data: profile } = await admin.from("profiles").select("id").ilike("email", escaped).maybeSingle();
+
+  let userId: string | null = profile?.id ?? null;
+  let confirmed = false;
+  if (userId) {
+    const { data: existing } = await admin.auth.admin.getUserById(userId);
+    confirmed = Boolean(existing?.user?.email_confirmed_at || existing?.user?.last_sign_in_at);
+    const { data: member } = await admin.from("organization_members").select("active").eq("organization_id", orgId).eq("user_id", userId).maybeSingle();
+    if (member?.active && confirmed) return fail(409, "ALREADY_MEMBER", "Este e-mail já é membro ativo da organização.", trace, h);
+  }
+
+  let inviteLink: string | null = null;
+  if (!confirmed) {
+    const redirectTo = `${origin}/accept-invite?org=${encodeURIComponent(org.name)}&role=${role}`;
+    const { data: link, error } = await admin.auth.admin.generateLink({ type: "invite", email, options: { redirectTo, data: fullName ? { full_name: fullName } : undefined } });
+    if (error || !link?.user || !link.properties?.action_link) {
+      await audit(admin, { organization_id: orgId, user_id: actorId, action: "invite-user", entity: "organization_members", result: "error", trace_id: trace, after_state: { email, error: error?.message ?? null } });
+      return fail(502, "INVITE_FAILED", "Não foi possível gerar o convite.", trace, h);
+    }
+    userId = link.user.id;
+    inviteLink = link.properties.action_link;
+  }
+
+  const { error: memberError } = await admin
+    .from("organization_members")
+    .upsert({ organization_id: orgId, user_id: userId, role, department_ids: departmentId ? [departmentId] : [], active: true }, { onConflict: "organization_id,user_id" });
+  if (memberError) {
+    await audit(admin, { organization_id: orgId, user_id: actorId, action: "invite-user", entity: "organization_members", entity_id: userId, result: "error", trace_id: trace, after_state: { email, role, error: memberError.message } });
+    return fail(500, "MEMBERSHIP_FAILED", "Usuário criado, mas não foi possível vinculá-lo à organização.", trace, h);
+  }
+  if (fullName) await admin.from("profiles").update({ full_name: fullName }).eq("id", userId).eq("full_name", "");
+
+  await audit(admin, { organization_id: orgId, user_id: actorId, action: "invite-user", entity: "organization_members", entity_id: userId, result: "success", trace_id: trace, after_state: { email, role, department_id: departmentId, existing_account: confirmed } });
+  return ok({ user_id: userId, status: confirmed ? "added" : "invited", invite_link: inviteLink }, h);
+}

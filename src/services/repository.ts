@@ -99,6 +99,20 @@ export interface RealtimeEvent {
   conversationId?: string;
 }
 
+export interface InviteMemberInput {
+  email: string;
+  role: Exclude<OrganizationMember["role"], "superadmin">;
+  full_name?: string;
+  department_id?: string | null;
+}
+
+export interface InviteMemberResult {
+  user_id: string;
+  /** invited: conta nova (ou sem senha) — enviar o link; added: conta existente vinculada à organização. */
+  status: "invited" | "added";
+  invite_link: string | null;
+}
+
 export interface CrmRepository {
   readonly mode: "live";
 
@@ -108,6 +122,7 @@ export interface CrmRepository {
 
   // Cadastros auxiliares
   listTeam(ctx: Ctx): Promise<TeamMember[]>;
+  inviteMember(ctx: Ctx, input: InviteMemberInput): Promise<InviteMemberResult>;
   listDepartments(ctx: Ctx): Promise<Department[]>;
   listTags(ctx: Ctx): Promise<Tag[]>;
   listConnections(ctx: Ctx): Promise<Connection[]>;

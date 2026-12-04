@@ -7,7 +7,7 @@
  */
 import { GatewayError } from "@/types/api";
 import type { Agent, Automation, Connection, Contact, Department, Conversation, Message, Organization, Profile, RoleKey } from "@/types/domain";
-import type { CrmRepository, Ctx, ConversationView } from "../repository";
+import type { CrmRepository, Ctx, ConversationView, InviteMemberResult } from "../repository";
 import { computeDashboard } from "../analytics";
 import { callGateway } from "./gateway";
 import { supabase } from "./supabase-client";
@@ -105,6 +105,9 @@ export const liveRepository: CrmRepository = {
 
   async listTeam(ctx) {
     return q(db().from("v_team_members").select("*").eq("organization_id", org(ctx)));
+  },
+  async inviteMember(ctx, input) {
+    return callGateway<InviteMemberResult>("invite-user", { ...input }, org(ctx));
   },
   async listDepartments(ctx) {
     // Membros ficam em organization_members.department_ids e agentes em crm_agentes.department_id.
