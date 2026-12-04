@@ -6,6 +6,7 @@ import { Toaster } from "sonner";
 import { ThemeProvider, useTheme } from "@/app/theme";
 import { SessionProvider } from "@/app/session";
 import { router } from "@/app/router";
+import { UpdateChecker } from "@/app/update-check";
 import { TooltipProvider } from "@/components/ui/primitives";
 import { isConfigured } from "@/config/env";
 import "./index.css";
@@ -50,6 +51,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
           <TooltipProvider delayDuration={300}>
             <RouterProvider router={router} />
             <ThemedToaster />
+            <UpdateChecker />
           </TooltipProvider>
         </SessionProvider>
       </ThemeProvider>

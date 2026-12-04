@@ -323,10 +323,12 @@ async function getMedia(
 
   if (!path) {
     const instance = (msg.connection as { instance_name?: string } | null)?.instance_name;
+    // Áudio do WhatsApp é OGG/Opus, que o Safari/iPhone não toca: a Evolution converte para MP4 (AAC).
+    const isAudio = msg.message_type === "audio";
     if (!msg.external_message_id || !instance) return fail(404, "MEDIA_UNAVAILABLE", "Mídia indisponível.", trace, h);
     if (!N8N_BASE_URL || !N8N_WEBHOOK_SECRET) return fail(503, "NOT_CONFIGURED", "Integração com o n8n não configurada.", trace, h);
 
-    const out = JSON.stringify({ action: "get-media", organization_id: orgId, user_id: userId, trace_id: trace, payload: { instance, external_message_id: msg.external_message_id }, sent_at: new Date().toISOString() });
+    const out = JSON.stringify({ action: "get-media", organization_id: orgId, user_id: userId, trace_id: trace, payload: { instance, external_message_id: msg.external_message_id, convert_to_mp4: isAudio }, sent_at: new Date().toISOString() });
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30_000);
     let media: { base64?: string; mimetype?: string | null; file_name?: string | null } | null = null;
@@ -352,9 +354,13 @@ async function getMedia(
 
     const bytes = decodeBase64(media!.base64!);
     if (bytes.byteLength > MAX_MEDIA_BYTES) return fail(413, "MEDIA_TOO_LARGE", "Arquivo grande demais para exibir.", trace, h);
-    mime = mime ?? media!.mimetype ?? "application/octet-stream";
-    fileName = fileName ?? media!.file_name ?? null;
-    path = `${orgId}/${msg.conversation_id}/${msg.id}.${extFor(mime, fileName)}`;
+    if (isAudio) {
+      mime = media!.mimetype ?? "audio/mp4"; // tipo do arquivo convertido, não o do WhatsApp
+    } else {
+      mime = mime ?? media!.mimetype ?? "application/octet-stream";
+      fileName = fileName ?? media!.file_name ?? null;
+    }
+    path = `${orgId}/${msg.conversation_id}/${msg.id}.${extFor(mime, isAudio ? null : fileName)}`;
 
     const { error: upErr } = await admin.storage.from(MEDIA_BUCKET).upload(path, bytes, { contentType: mime, upsert: true });
     if (upErr) return fail(500, "STORAGE_FAILED", "Não foi possível guardar a mídia.", trace, h);

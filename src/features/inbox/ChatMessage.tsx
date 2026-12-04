@@ -6,7 +6,8 @@ import { timeOnly } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Tooltip } from "@/components/ui/primitives";
 import { AgentAvatar } from "@/components/common/UserAvatar";
-import { useMessageMedia } from "@/hooks/queries";
+import { errorMessage, useMessageMedia } from "@/hooks/queries";
+import { GatewayError } from "@/types/api";
 import { AudioPlayer } from "./AudioPlayer";
 
 const URL_RE = /(https?:\/\/[^\s]+)/g;
@@ -79,9 +80,9 @@ function download(url: string, filename?: string | null) {
 }
 
 /** Mídia que não pôde ser carregada (expirada no WhatsApp, falha de rede…). */
-function MediaFallback({ label, loading, onRetry, light }: { label: string; loading: boolean; onRetry?: () => void; light: boolean }) {
+function MediaFallback({ label, loading, onRetry, light, reason }: { label: string; loading: boolean; onRetry?: () => void; light: boolean; reason?: string }) {
   return (
-    <div className={cn("mb-1 flex w-[260px] max-w-full items-center gap-2 rounded-[8px] p-3 text-xs", light ? "bg-white/15 text-white/85" : "bg-foreground/5 text-muted-foreground")}>
+    <div title={reason} className={cn("mb-1 flex w-[260px] max-w-full items-center gap-2 rounded-[8px] p-3 text-xs", light ? "bg-white/15 text-white/85" : "bg-foreground/5 text-muted-foreground")}>
       {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImageOff className="h-4 w-4" />}
       <span className="flex-1">{loading ? `Carregando ${label}…` : `${label[0]!.toUpperCase()}${label.slice(1)} indisponível`}</span>
       {!loading && onRetry && (
@@ -137,6 +138,10 @@ export const ChatMessage = memo(function ChatMessage({ m, quoted, grouped, onRep
   const media = m.media_url || mediaQ.data?.url || null;
   const mediaLoading = mediaQ.isLoading;
   const retryMedia = () => void mediaQ.refetch();
+  // Motivo da falha (passe o mouse): ajuda a diagnosticar, com o código de rastreio do servidor.
+  const mediaReason = mediaQ.error
+    ? `${errorMessage(mediaQ.error)}${mediaQ.error instanceof GatewayError && mediaQ.error.trace_id ? ` (rastreio ${mediaQ.error.trace_id})` : ""}`
+    : undefined;
   const bubble = cn(
     "relative max-w-[min(560px,82%)] rounded-[12px] px-3 py-2 text-[13.5px] leading-relaxed shadow-soft",
     out
@@ -188,19 +193,19 @@ export const ChatMessage = memo(function ChatMessage({ m, quoted, grouped, onRep
               <img src={media} alt={m.media_filename ?? "Imagem"} className="max-h-64 w-full object-cover transition hover:opacity-90" loading="lazy" />
             </button>
           ) : (
-            <MediaFallback label="imagem" loading={mediaLoading} onRetry={retryMedia} light={light} />
+            <MediaFallback label="imagem" loading={mediaLoading} onRetry={retryMedia} light={light} reason={mediaReason} />
           ))}
         {m.message_type === "video" &&
           (media ? (
             <video src={media} controls preload="metadata" className="mb-1 max-h-72 w-[320px] max-w-full rounded-[8px] bg-black" />
           ) : (
-            <MediaFallback label="vídeo" loading={mediaLoading} onRetry={retryMedia} light={light} />
+            <MediaFallback label="vídeo" loading={mediaLoading} onRetry={retryMedia} light={light} reason={mediaReason} />
           ))}
         {m.message_type === "audio" && (
           <>
             <AudioPlayer src={media} duration={m.media_duration_sec} outbound={light} seed={m.id} />
             {!media && !mediaLoading && (
-              <button onClick={retryMedia} className={cn("mt-0.5 inline-flex items-center gap-1 text-[11px] hover:underline", light ? "text-white/80" : "text-muted-foreground")}>
+              <button onClick={retryMedia} title={mediaReason} className={cn("mt-0.5 inline-flex items-center gap-1 text-[11px] hover:underline", light ? "text-white/80" : "text-muted-foreground")}>
                 <RotateCw className="h-3 w-3" /> Áudio indisponível · tentar de novo
               </button>
             )}
