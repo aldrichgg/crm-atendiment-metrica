@@ -27,6 +27,8 @@ interface SessionCtx extends SessionState {
   signIn: (email: string, password: string, remember: boolean) => Promise<void>;
   signOut: () => Promise<void>;
   switchOrg: (orgId: string) => void;
+  /** Recarrega perfil e organizações (ex.: depois de renomear a organização). */
+  refresh: () => Promise<void>;
 }
 
 const STORAGE = "metrica.session";
@@ -119,6 +121,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [qc],
   );
 
+  const refresh = useCallback(async () => {
+    if (state.profile) await hydrate(state.profile.id, state.orgId);
+  }, [hydrate, state.profile, state.orgId]);
+
   const value = useMemo<SessionCtx>(() => {
     const org = state.organizations.find((o) => o.id === state.orgId) ?? null;
     const role = org?.role;
@@ -131,8 +137,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       signIn,
       signOut,
       switchOrg,
+      refresh,
     };
-  }, [state, signIn, signOut, switchOrg]);
+  }, [state, signIn, signOut, switchOrg, refresh]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

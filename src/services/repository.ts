@@ -113,6 +113,38 @@ export interface InviteMemberResult {
   invite_link: string | null;
 }
 
+export interface UpdateMemberInput {
+  member_id: string;
+  role?: Exclude<OrganizationMember["role"], "superadmin">;
+  active?: boolean;
+  department_ids?: string[];
+  full_name?: string;
+  job_title?: string;
+}
+
+export interface NewOrganizationInput {
+  name: string;
+  slug: string;
+  plan: "starter" | "professional" | "enterprise";
+}
+
+export type BusinessHours = Record<string, { open: boolean; start: string; end: string }>;
+
+export interface OrgSettings {
+  business_hours: BusinessHours;
+  retention_months: number;
+}
+
+export interface CustomField {
+  id: string;
+  entity: string;
+  key: string;
+  label: string;
+  type: "text" | "number" | "date" | "select";
+  options: string[] | null;
+  position: number;
+}
+
 export interface MediaLink {
   url: string;
   mimetype: string | null;
@@ -131,6 +163,25 @@ export interface CrmRepository {
   // Cadastros auxiliares
   listTeam(ctx: Ctx): Promise<TeamMember[]>;
   inviteMember(ctx: Ctx, input: InviteMemberInput): Promise<InviteMemberResult>;
+  updateMember(ctx: Ctx, input: UpdateMemberInput): Promise<void>;
+  transferMemberConversations(ctx: Ctx, fromUserId: string, toUserId: string | null): Promise<{ moved: number }>;
+  setMyAvailability(ctx: Ctx, availability: TeamMember["availability"]): Promise<void>;
+
+  // Configurações da organização
+  getSettings(ctx: Ctx): Promise<OrgSettings>;
+  saveSettings(ctx: Ctx, patch: Partial<OrgSettings>): Promise<void>;
+  saveOrganization(ctx: Ctx, patch: { name: string; timezone: string }): Promise<void>;
+  createTag(ctx: Ctx, input: { name: string; color: string }): Promise<void>;
+  deleteTag(ctx: Ctx, id: string): Promise<void>;
+  listCustomFields(ctx: Ctx): Promise<CustomField[]>;
+  createCustomField(ctx: Ctx, input: { label: string; type: CustomField["type"]; options: string[] | null }): Promise<void>;
+  deleteCustomField(ctx: Ctx, id: string): Promise<void>;
+  createQuickReply(ctx: Ctx, input: { title: string; shortcut: string; category: string; content: string }): Promise<void>;
+  deleteQuickReply(ctx: Ctx, id: string): Promise<void>;
+
+  // Plataforma (super admin)
+  setOrganizationStatus(ctx: Ctx, organizationId: string, status: "active" | "suspended"): Promise<void>;
+  createOrganization(ctx: Ctx, input: NewOrganizationInput): Promise<{ id: string; name: string }>;
   listDepartments(ctx: Ctx): Promise<Department[]>;
   listTags(ctx: Ctx): Promise<Tag[]>;
   listConnections(ctx: Ctx): Promise<Connection[]>;

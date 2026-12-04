@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { duration, relative } from "@/lib/format";
+import { EditMemberDialog, ToggleAccessDialog, TransferMemberDialog, memberName } from "./MemberDialogs";
 import type { TeamMember } from "@/types/domain";
 
 const INVITABLE_ROLES: InviteMemberInput["role"][] = ["org_admin", "manager", "agent", "specialist"];
@@ -162,12 +163,14 @@ function InviteDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v:
 }
 
 export function TeamPage() {
-  const { org } = useSession();
+  const { org, ctx } = useSession();
   const team = useTeam();
   const deps = useDepartments();
   const [invite, setInvite] = useState(false);
+  const [editing, setEditing] = useState<TeamMember | null>(null);
+  const [transferring, setTransferring] = useState<TeamMember | null>(null);
+  const [toggling, setToggling] = useState<TeamMember | null>(null);
   const depName = (ids: string[]) => ids.map((id) => deps.data?.find((d) => d.id === id)?.name).filter(Boolean).join(", ") || "—";
-  const adminAction = () => toast.info("Ação registrada.", { description: "Validada e registrada no histórico." });
 
   const columns: Column<TeamMember>[] = [
     {
@@ -175,9 +178,9 @@ export function TeamPage() {
       header: "Nome",
       cell: (m) => (
         <div className="flex items-center gap-2.5">
-          <UserAvatar name={m.profile.full_name} size="sm" availability={m.availability} />
+          <UserAvatar name={memberName(m)} size="sm" availability={m.availability} />
           <div>
-            <div className="font-medium">{m.profile.full_name}</div>
+            <div className="font-medium">{memberName(m)}</div>
             <div className="text-[11px] text-muted-foreground">{m.profile.email}</div>
           </div>
         </div>
@@ -196,7 +199,7 @@ export function TeamPage() {
     {
       key: "actions",
       header: "",
-      cell: () => (
+      cell: (m) => (
         <PermissionGuard permission="team.manage">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -205,11 +208,13 @@ export function TeamPage() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={adminAction}>Editar usuário</DropdownMenuItem>
-              <DropdownMenuItem onSelect={adminAction}>Alterar permissões</DropdownMenuItem>
-              <DropdownMenuItem onSelect={adminAction}>Definir departamentos</DropdownMenuItem>
-              <DropdownMenuItem onSelect={adminAction}>Transferir conversas</DropdownMenuItem>
-              <DropdownMenuItem destructive onSelect={adminAction}>Desativar acesso</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setEditing(m)}>Editar usuário, perfil e departamentos</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setTransferring(m)}>Transferir conversas</DropdownMenuItem>
+              {m.user_id !== ctx.userId && (
+                <DropdownMenuItem destructive={m.active} onSelect={() => setToggling(m)}>
+                  {m.active ? "Desativar acesso" : "Reativar acesso"}
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </PermissionGuard>
@@ -234,6 +239,9 @@ export function TeamPage() {
         {team.isError ? <ErrorState error={team.error} onRetry={() => team.refetch()} /> : <DataTable columns={columns} rows={team.data ?? []} loading={team.isLoading} empty={<EmptyState icon={Users} title="Nenhum membro" />} />}
       </div>
       <InviteDialog open={invite} onOpenChange={setInvite} />
+      <EditMemberDialog member={editing} onClose={() => setEditing(null)} />
+      <TransferMemberDialog member={transferring} onClose={() => setTransferring(null)} />
+      <ToggleAccessDialog member={toggling} onClose={() => setToggling(null)} />
     </div>
   );
 }

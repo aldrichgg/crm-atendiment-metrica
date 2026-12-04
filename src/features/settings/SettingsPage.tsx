@@ -1,22 +1,19 @@
 import { useSearchParams } from "react-router-dom";
-import { Bell, Building2, Clock, Database, FileLock2, KanbanSquare, KeyRound, ListChecks, MessageSquareQuote, Shield, SlidersHorizontal, Tags, User, Users, Bot, Plug } from "lucide-react";
-import { toast } from "sonner";
+import { Bell, Building2, Clock, FileLock2, KanbanSquare, KeyRound, ListChecks, MessageSquareQuote, Shield, Tags, User, Users, Bot, Plug } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useSession } from "@/app/session";
 import { PERMISSIONS, ROLE_LABEL, ROLE_PERMISSIONS } from "@/config/permissions";
-import { useDepartments, usePipelines, useQuickReplies, useStages, useTags } from "@/hooks/queries";
+import { useDepartments, usePipelines, useStages } from "@/hooks/queries";
 import { ScrollPage } from "@/components/layout/AppShell";
 import { Card, PageHeader, SectionTitle } from "@/components/common/Cards";
 import { NoPermission } from "@/components/common/Guards";
-import { TagPill } from "@/components/common/StatusBadge";
 import { ThemeSwitcher } from "@/components/layout/ThemeSwitcher";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Badge, Label, Switch } from "@/components/ui/primitives";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Badge, Switch } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
 import { useLocalState } from "@/hooks/use-local-state";
 import type { RoleKey } from "@/types/domain";
+import { AvailabilitySetting, CompanySettings, FieldsSettings, HoursSettings, PrivacySettings, QuickRepliesSettings, TagsSettings } from "./SettingsSections";
 
 const SECTIONS = [
   { key: "preferences", label: "Minhas preferências", icon: User, admin: false },
@@ -32,27 +29,15 @@ const SECTIONS = [
   { key: "privacy", label: "Privacidade e retenção", icon: FileLock2, admin: true },
 ] as const;
 
-const DAYS = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
 const NOTIF_EVENTS = ["Nova mensagem", "Novo lead", "Atendimento atribuído", "Atendimento transferido", "Lead qualificado", "Follow-up pendente", "Tarefa vencida", "Mensagem com falha", "Instância desconectada", "Conversão registrada", "Falha de automação"];
 
-function SaveBar() {
-  return (
-    <div className="flex justify-end">
-      <Button size="sm" onClick={() => toast.success("Configurações salvas.")}>
-        Salvar alterações
-      </Button>
-    </div>
-  );
-}
 
 export function SettingsPage() {
   const [params, setParams] = useSearchParams();
   const { can, org, profile } = useSession();
   const isAdmin = can("settings.manage");
   const tab = params.get("tab") ?? (isAdmin ? "company" : "preferences");
-  const tags = useTags();
   const deps = useDepartments();
-  const quick = useQuickReplies();
   const pipes = usePipelines();
   const stages = useStages(pipes.data?.find((p) => p.is_default)?.id);
   const [notif, setNotif] = useLocalState<Record<string, { app: boolean; sound: boolean }>>(`metrica.notif.${profile?.id}`, {});
@@ -93,52 +78,13 @@ export function SettingsPage() {
                 <ThemeSwitcher />
               </div>
               <SectionTitle>Disponibilidade</SectionTitle>
-              <Select defaultValue="online">
-                <SelectTrigger className="w-56">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="online">Online</SelectItem>
-                  <SelectItem value="away">Ausente</SelectItem>
-                  <SelectItem value="busy">Ocupado</SelectItem>
-                  <SelectItem value="offline">Offline (não recebe distribuição)</SelectItem>
-                </SelectContent>
-              </Select>
+              <AvailabilitySetting />
             </Card>
           )}
 
-          {section.key === "company" && isAdmin && (
-            <Card className="space-y-4 p-5">
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-1"><Label>Nome da empresa</Label><Input defaultValue={org?.name} /></div>
-                <div className="space-y-1"><Label>Identificador</Label><Input defaultValue={org?.slug} disabled /></div>
-                <div className="space-y-1"><Label>Fuso horário</Label><Input defaultValue={org?.timezone} /></div>
-                <div className="space-y-1"><Label>Plano</Label><Input defaultValue={org?.plan ?? "—"} disabled /></div>
-              </div>
-              <div className="space-y-1">
-                <Label>Logotipo (opcional)</Label>
-                <p className="text-xs text-muted-foreground">Exibido apenas no ambiente da organização. A identidade principal da plataforma permanece Metrica IA.</p>
-                <Input type="file" accept="image/png,image/svg+xml" className="max-w-sm" />
-              </div>
-              <SaveBar />
-            </Card>
-          )}
+          {section.key === "company" && isAdmin && <CompanySettings />}
 
-          {section.key === "hours" && isAdmin && (
-            <Card className="space-y-2 p-5">
-              {DAYS.map((d, i) => (
-                <div key={d} className="flex items-center gap-3">
-                  <Switch defaultChecked={i < 6} />
-                  <span className="w-24 text-[13px]">{d}</span>
-                  <Input type="time" defaultValue="08:00" className="w-28" />
-                  <span className="text-xs text-muted-foreground">até</span>
-                  <Input type="time" defaultValue={i === 5 ? "12:00" : "18:00"} className="w-28" />
-                </div>
-              ))}
-              <p className="pt-2 text-xs text-muted-foreground">Usado pelas regras de distribuição, pela variável {"{{horario}}"} das respostas rápidas e pelas automações.</p>
-              <SaveBar />
-            </Card>
-          )}
+          {section.key === "hours" && isAdmin && <HoursSettings />}
 
           {section.key === "pipelines" && isAdmin && (
             <Card className="space-y-3 p-5">
@@ -161,37 +107,11 @@ export function SettingsPage() {
             </Card>
           )}
 
-          {section.key === "tags" && isAdmin && (
-            <Card className="space-y-3 p-5">
-              <div className="flex flex-wrap gap-2">{tags.data?.map((t) => <TagPill key={t.id} tag={t} />)}</div>
-              <div className="flex gap-2"><Input placeholder="Nova etiqueta" className="max-w-xs" /><Button size="sm" variant="secondary" onClick={() => toast.info("Disponível com o banco real (crm_tags).")}>Adicionar</Button></div>
-            </Card>
-          )}
+          {section.key === "tags" && isAdmin && <TagsSettings />}
 
-          {section.key === "fields" && isAdmin && (
-            <Card className="space-y-2 p-5">
-              {["Melhor horário (lista)", "Cidade (texto)"].map((f) => (
-                <div key={f} className="flex items-center gap-2 rounded-sm border border-border p-2.5 text-[13px]"><SlidersHorizontal className="h-4 w-4 text-muted-foreground" /> {f}</div>
-              ))}
-              <p className="text-xs text-muted-foreground">Definições em crm_campos_personalizados; valores em crm_valores_campos.</p>
-            </Card>
-          )}
+          {section.key === "fields" && isAdmin && <FieldsSettings />}
 
-          {section.key === "quick" && isAdmin && (
-            <Card className="divide-y divide-border">
-              {quick.data?.map((q) => (
-                <div key={q.id} className="flex items-start gap-3 p-3">
-                  <code className="rounded-[5px] bg-surface-elevated px-1.5 py-0.5 font-mono text-[11px] text-primary dark:text-[#b48af7]">/{q.shortcut}</code>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13px] font-medium">{q.title} <span className="text-xs font-normal text-muted-foreground">· {q.category}</span></div>
-                    <div className="text-xs text-muted-foreground">{q.content}</div>
-                  </div>
-                  <Badge>{q.visibility === "organization" ? "Organização" : q.visibility === "department" ? deps.data?.find((d) => d.id === q.department_id)?.name : "Privada"}</Badge>
-                </div>
-              ))}
-              <p className="p-3 text-xs text-muted-foreground">Variáveis: {"{{cliente}} {{atendente}} {{empresa}} {{horario}}"}. Use "/" no compositor para inserir.</p>
-            </Card>
-          )}
+          {section.key === "quick" && isAdmin && <QuickRepliesSettings departmentName={(id) => deps.data?.find((d) => d.id === id)?.name} />}
 
           {section.key === "notifications" && (
             <Card className="p-5">
@@ -241,40 +161,23 @@ export function SettingsPage() {
           {section.key === "security" && isAdmin && (
             <Card className="space-y-3 p-5 text-[13px]">
               {[
-                ["Cadastro público desabilitado", "Acesso apenas por convite.", true],
-                ["Sessão expira após inatividade", "8 horas sem atividade.", true],
-                ["Exportações exigem permissão e são auditadas", "contacts.export", true],
-                ["Mídias privadas com URL temporária", "Arquivos em armazenamento privado, com links temporários.", true],
-                ["Autenticação em dois fatores", "A configurar.", false],
-              ].map(([t, d, on]) => (
-                <div key={t as string} className="flex items-center justify-between gap-3 rounded-sm border border-border p-3">
-                  <div><div className="font-medium">{t}</div><div className="text-xs text-muted-foreground">{d}</div></div>
-                  <Switch checked={on as boolean} disabled />
+                ["Cadastro público desabilitado", "Acesso somente por convite de um administrador.", "Ativo"],
+                ["Permissões verificadas no servidor", "Cada ação é validada pelo perfil de acesso do usuário, não apenas escondida na tela.", "Ativo"],
+                ["Mídias privadas com link temporário", "Arquivos ficam em armazenamento privado e são abertos por links que expiram.", "Ativo"],
+                ["Autenticação em dois fatores", "Ainda não disponível.", "Em breve"],
+              ].map(([t, d, st]) => (
+                <div key={t} className="flex items-center justify-between gap-3 rounded-sm border border-border p-3">
+                  <div>
+                    <div className="font-medium">{t}</div>
+                    <div className="text-xs text-muted-foreground">{d}</div>
+                  </div>
+                  <Badge variant={st === "Ativo" ? "success" : "outline"}>{st}</Badge>
                 </div>
               ))}
             </Card>
           )}
 
-          {section.key === "privacy" && isAdmin && (
-            <Card className="space-y-4 p-5 text-[13px]">
-              <div className="flex items-center gap-3">
-                <Database className="h-4 w-4 text-muted-foreground" />
-                <span className="flex-1">Retenção de mensagens</span>
-                <Select defaultValue="24">
-                  <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="12">12 meses</SelectItem>
-                    <SelectItem value="24">24 meses</SelectItem>
-                    <SelectItem value="60">60 meses</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="rounded-sm border border-border p-3 text-xs text-muted-foreground">
-                LGPD: exportação autorizada de dados do titular, solicitação de exclusão (anonimização com trilha de auditoria), minimização de dados e controle de acesso. Caso a organização trate dados sensíveis ou de saúde, ative controles adicionais de acesso e retenção reduzida.
-              </div>
-              <SaveBar />
-            </Card>
-          )}
+          {section.key === "privacy" && isAdmin && <PrivacySettings />}
         </div>
       </div>
     </ScrollPage>

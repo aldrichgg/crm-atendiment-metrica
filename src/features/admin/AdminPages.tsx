@@ -5,7 +5,7 @@
 import { NavLink, Outlet, Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Building2, CreditCard, LayoutDashboard, LogOut, Plug, Settings, Shield, Users, MessageSquare, Bot, Wifi } from "lucide-react";
-import { toast } from "sonner";
+import { useState } from "react";
 import { useSession } from "@/app/session";
 import { BrandLogo } from "@/components/brand/BrandLogo";
 import { Card, Field, MetricCard, PageHeader } from "@/components/common/Cards";
@@ -18,6 +18,7 @@ import { repo } from "@/services";
 import { ROLE_LABEL } from "@/config/permissions";
 import { dateShort, int } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { InviteAdminDialog, NewOrganizationDialog, OrgStatusDialog, PLAN_LABEL } from "./AdminDialogs";
 
 /** Visão agregada da plataforma. Dados restritos a platform admins via RLS. */
 function usePlatform() {
@@ -95,15 +96,17 @@ export function AdminDashboard() {
 export function AdminOrganizations() {
   const q = usePlatform();
   const navigate = useNavigate();
+  const [creating, setCreating] = useState(false);
   return (
     <>
-      <PageHeader title="Organizações" actions={<Button size="sm" onClick={() => toast.info("Abrindo assistente…")}>Nova organização</Button>} />
+      <PageHeader title="Organizações" actions={<Button size="sm" onClick={() => setCreating(true)}>Nova organização</Button>} />
+      <NewOrganizationDialog open={creating} onClose={() => setCreating(false)} />
       <DataTable
         rows={q.data?.orgs ?? []}
         onRowClick={(o) => navigate(`/admin/organizations/${o.id}`)}
         columns={[
           { key: "name", header: "Organização", cell: (o) => <span className="flex items-center gap-2.5"><OrgMark name={o.name} size={24} /><span className="font-medium">{o.name}</span></span> },
-          { key: "plan", header: "Plano", cell: (o) => <Badge>{o.plan ?? "—"}</Badge> },
+          { key: "plan", header: "Plano", cell: (o) => <Badge>{(o.plan && PLAN_LABEL[o.plan]) ?? o.plan ?? "—"}</Badge> },
           { key: "status", header: "Status", cell: (o) => <Badge variant={o.status === "active" ? "success" : "danger"}>{o.status === "active" ? "Ativa" : "Suspensa"}</Badge> },
           { key: "users", header: "Usuários", cell: (o) => <span className="num">{o.users}</span> },
           { key: "agents", header: "Agentes", cell: (o) => <span className="num">{o.agents}</span> },
@@ -119,8 +122,15 @@ export function AdminOrganization() {
   const { organizationId } = useParams();
   const q = usePlatform();
   const o = q.data?.orgs.find((x) => x.id === organizationId);
-  if (!o) return null;
-  const act = (msg: string) => () => toast.info(`${msg} solicitado.`, { description: "Ação auditada." });
+  const [inviting, setInviting] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false);
+  if (!o)
+    return (
+      <>
+        <PageHeader title={q.isLoading ? "Carregando…" : "Organização não encontrada"} description={<Link to="/admin/organizations" className="text-xs hover:underline">← Organizações</Link>} />
+        {q.isError && <div className="p-6 text-[13px] text-danger">Não foi possível carregar os dados. Tente novamente.</div>}
+      </>
+    );
   return (
     <>
       <PageHeader
@@ -128,22 +138,24 @@ export function AdminOrganization() {
         description={<Link to="/admin/organizations" className="text-xs hover:underline">← Organizações</Link>}
         actions={
           <>
-            <Button size="sm" variant="secondary" onClick={act("Convite de administrador")}>Convidar administrador</Button>
-            <Button size="sm" variant="danger" onClick={act(o.status === "active" ? "Suspensão" : "Reativação")}>{o.status === "active" ? "Suspender acesso" : "Reativar"}</Button>
+            <Button size="sm" variant="secondary" onClick={() => setInviting(true)}>Convidar administrador</Button>
+            <Button size="sm" variant={o.status === "active" ? "danger" : "default"} onClick={() => setStatusOpen(true)}>{o.status === "active" ? "Suspender acesso" : "Reativar"}</Button>
           </>
         }
       />
+      <InviteAdminDialog org={inviting ? o : null} onClose={() => setInviting(false)} />
+      <OrgStatusDialog org={statusOpen ? o : null} onClose={() => setStatusOpen(false)} />
       <div className="grid gap-4 p-4 md:grid-cols-2 md:p-6">
         <Card className="grid grid-cols-2 gap-4 p-4">
           <Field label="Identificador">{o.slug}</Field>
-          <Field label="Plano">{o.plan}</Field>
+          <Field label="Plano">{(o.plan && PLAN_LABEL[o.plan]) ?? o.plan ?? "—"}</Field>
+          <Field label="Status">{o.status === "active" ? "Ativa" : "Suspensa"}</Field>
           <Field label="Fuso">{o.timezone}</Field>
           <Field label="Criada em">{dateShort(o.created_at)}</Field>
-          <Field label="Limite de usuários">—</Field>
-          <Field label="Limite de mensagens">—</Field>
         </Card>
         <Card className="space-y-2 p-4">
           <h3 className="text-[13px] font-semibold">Conexões vinculadas</h3>
+          {!o.connections.length && <p className="text-xs text-muted-foreground">Nenhuma conexão vinculada.</p>}
           {o.connections.map((c) => (
             <div key={c.id} className="flex items-center gap-2 rounded-sm border border-border p-2.5 text-[13px]">
               {c.name} <span className="font-mono text-[11px] text-muted-foreground">{c.instance_name}</span>

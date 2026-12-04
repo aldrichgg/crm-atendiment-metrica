@@ -293,7 +293,7 @@ export function ContactsPage() {
         ],
       ),
     );
-    toast.success(`${all.items.length} contatos exportados.`, { description: "A exportação é registrada na auditoria." });
+    toast.success(`${all.items.length} contatos exportados.`);
   };
 
   const columns: Column<ContactListItem>[] = [

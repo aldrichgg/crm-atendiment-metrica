@@ -1,5 +1,6 @@
 import { Bot, Calendar, Database, FileSpreadsheet, Megaphone, MessageCircle, QrCode, RefreshCw, Server, Target, Workflow } from "lucide-react";
 import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
 import { useAgents, useConnections, useDepartments, useIntegrations } from "@/hooks/queries";
 import { ScrollPage } from "@/components/layout/AppShell";
 import { Card, Field, PageHeader, SectionTitle } from "@/components/common/Cards";
@@ -14,6 +15,7 @@ const ICONS: Record<string, typeof Bot> = { evolution: MessageCircle, n8n: Workf
 
 export function IntegrationCard({ i }: { i: Integration }) {
   const Icon = ICONS[i.key] ?? Server;
+  const qc = useQueryClient();
   return (
     <Card className="flex flex-col p-4">
       <div className="flex items-start gap-3">
@@ -35,9 +37,9 @@ export function IntegrationCard({ i }: { i: Integration }) {
           size="xs"
           variant="secondary"
           className="mt-3 self-start"
-          onClick={() => toast.info("Verificação solicitada.", { description: "Só aparece como conectada após validação real." })}
+          onClick={() => void qc.invalidateQueries({ queryKey: ["integrations"] }).then(() => toast.success("Status atualizado."))}
         >
-          <RefreshCw /> Verificar conexão
+          <RefreshCw /> Atualizar status
         </Button>
       </PermissionGuard>
     </Card>
@@ -71,11 +73,16 @@ export function IntegrationsPage() {
               <IntegrationStatusBadge status={c.status} />
               <PermissionGuard permission="integrations.manage">
                 <div className="flex gap-1.5">
-                  <Button size="xs" variant="secondary" onClick={() => toast.info("Para gerar um novo QR Code, fale com a equipe Metrica IA.")}>
-                    <QrCode /> QR Code
-                  </Button>
-                  <Button size="xs" variant="ghost" onClick={() => toast.info("Reconexão solicitada.")}>
-                    <RefreshCw /> Reconectar
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    onClick={() =>
+                      toast.info("Reconexão pelo painel ainda não disponível.", {
+                        description: "Para reconectar o número ou gerar um novo QR Code, fale com a equipe Metrica IA.",
+                      })
+                    }
+                  >
+                    <QrCode /> Reconectar
                   </Button>
                 </div>
               </PermissionGuard>

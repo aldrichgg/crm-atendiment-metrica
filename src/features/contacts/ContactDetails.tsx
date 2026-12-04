@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ExternalLink, Pencil, Plus, Sparkles, Tag as TagIcon, X, CalendarClock, ListTodo, Info } from "lucide-react";
-import { toast } from "sonner";
 import { useSession } from "@/app/session";
 import { repo } from "@/services";
 import { qk, useAction, useDepartments, usePipelines, useStages, useTags, useTasks, useTeam } from "@/hooks/queries";
@@ -71,17 +70,8 @@ export function AiInsightsCard({ contact }: { contact: Contact }) {
       ) : (
         <p className="text-xs text-muted-foreground">Nenhuma informação coletada pela IA para este contato ainda.</p>
       )}
-      <Button
-        variant="link"
-        size="xs"
-        className="mt-2 h-auto text-xs"
-        onClick={() =>
-          toast.info("Resumo solicitado.", {
-            description: "O resumo aparece aqui quando ficar pronto.",
-          })
-        }
-      >
-        Atualizar resumo
+      <Button variant="link" size="xs" className="mt-2 h-auto text-xs" disabled title="Em breve">
+        Atualizar resumo (em breve)
       </Button>
     </div>
   );

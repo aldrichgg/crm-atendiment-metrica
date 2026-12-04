@@ -36,7 +36,11 @@ export type GatewayAction =
   | "check-connection"
   | "sync-contact"
   | "invite-user"
-  | "get-media";
+  | "get-media"
+  | "update-member"
+  | "transfer-conversations"
+  | "set-organization-status"
+  | "create-organization";
 
 const TIMEOUT_MS = 15_000;
 

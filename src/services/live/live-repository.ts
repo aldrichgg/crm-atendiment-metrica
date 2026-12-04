@@ -7,7 +7,7 @@
  */
 import { GatewayError } from "@/types/api";
 import type { Agent, Automation, Connection, Contact, Department, Conversation, Message, Organization, Profile, RoleKey } from "@/types/domain";
-import type { CrmRepository, Ctx, ConversationView, InviteMemberResult, MediaLink } from "../repository";
+import type { BusinessHours, CrmRepository, Ctx, ConversationView, InviteMemberResult, MediaLink } from "../repository";
 import { computeDashboard } from "../analytics";
 import { callGateway } from "./gateway";
 import { supabase } from "./supabase-client";
@@ -108,6 +108,60 @@ export const liveRepository: CrmRepository = {
   },
   async inviteMember(ctx, input) {
     return callGateway<InviteMemberResult>("invite-user", { ...input }, org(ctx));
+  },
+  async updateMember(ctx, input) {
+    await callGateway("update-member", { ...input }, org(ctx));
+  },
+  async transferMemberConversations(ctx, fromUserId, toUserId) {
+    return callGateway<{ moved: number }>("transfer-conversations", { from_user_id: fromUserId, to_user_id: toUserId }, org(ctx));
+  },
+  async setMyAvailability(ctx, availability) {
+    await q(db().rpc("crm_set_my_availability", { p_org: org(ctx), p_availability: availability }));
+  },
+
+  async getSettings(ctx) {
+    const row = await q<{ business_hours: BusinessHours | null; retention_months: number } | null>(
+      db().from("crm_configuracoes").select("business_hours, retention_months").eq("organization_id", org(ctx)).maybeSingle(),
+    );
+    return { business_hours: row?.business_hours ?? {}, retention_months: row?.retention_months ?? 24 };
+  },
+  async saveSettings(ctx, patch) {
+    await q(db().from("crm_configuracoes").update({ ...patch, updated_at: new Date().toISOString() }).eq("organization_id", org(ctx)).select("organization_id").single());
+  },
+  async saveOrganization(ctx, patch) {
+    await q(db().from("organizations").update({ name: patch.name.trim(), timezone: patch.timezone.trim() }).eq("id", org(ctx)).select("id").single());
+  },
+  async createTag(ctx, input) {
+    await q(db().from("crm_tags").insert({ organization_id: org(ctx), name: input.name.trim(), color: input.color }));
+  },
+  async deleteTag(ctx, id) {
+    await q(db().from("crm_tags").delete().eq("organization_id", org(ctx)).eq("id", id));
+  },
+  async listCustomFields(ctx) {
+    return q(db().from("crm_campos_personalizados").select("id, entity, key, label, type, options, position").eq("organization_id", org(ctx)).order("position"));
+  },
+  async createCustomField(ctx, input) {
+    const existing = await q<{ key: string; position: number }[]>(db().from("crm_campos_personalizados").select("key, position").eq("organization_id", org(ctx)));
+    const base = input.label.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "campo";
+    let key = base;
+    for (let i = 2; existing.some((f) => f.key === key); i++) key = `${base}_${i}`;
+    const position = existing.reduce((m, f) => Math.max(m, f.position + 1), 0);
+    await q(db().from("crm_campos_personalizados").insert({ organization_id: org(ctx), entity: "contact", key, label: input.label.trim(), type: input.type, options: input.options, position }));
+  },
+  async deleteCustomField(ctx, id) {
+    await q(db().from("crm_campos_personalizados").delete().eq("organization_id", org(ctx)).eq("id", id));
+  },
+  async createQuickReply(ctx, input) {
+    await q(db().from("crm_respostas_rapidas").insert({ organization_id: org(ctx), created_by: ctx.userId, visibility: "organization", title: input.title.trim(), shortcut: input.shortcut.trim().replace(/^\//, ""), category: input.category.trim() || "Geral", content: input.content.trim() }));
+  },
+  async deleteQuickReply(ctx, id) {
+    await q(db().from("crm_respostas_rapidas").delete().eq("organization_id", org(ctx)).eq("id", id));
+  },
+  async setOrganizationStatus(ctx, organizationId, status) {
+    await callGateway("set-organization-status", { target_organization_id: organizationId, status }, org(ctx));
+  },
+  async createOrganization(ctx, input) {
+    return callGateway<{ id: string; name: string }>("create-organization", { ...input }, org(ctx));
   },
   async listDepartments(ctx) {
     // Membros ficam em organization_members.department_ids e agentes em crm_agentes.department_id.

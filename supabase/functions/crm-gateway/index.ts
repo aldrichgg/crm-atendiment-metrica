@@ -51,6 +51,12 @@ const ACTIONS: Record<string, { permission: string; path: string; rate: number; 
   "invite-user": { permission: "team.manage", path: "", rate: 10, validate: validateInvite },
   // Mídia de uma mensagem: guarda no Storage na 1ª vez (via n8n → Evolution) e devolve um link assinado.
   "get-media": { permission: "inbox.view", path: "get-media", rate: 120, validate: (p) => (isUuid(p.message_id) ? null : "message_id inválido") },
+  // Equipe — executadas aqui, com as regras de negócio (último admin, a si mesmo, superadmin).
+  "update-member": { permission: "team.manage", path: "", rate: 30, validate: validateMemberUpdate },
+  "transfer-conversations": { permission: "team.manage", path: "", rate: 10, validate: (p) => (isUuid(p.from_user_id) && (p.to_user_id == null || isUuid(p.to_user_id)) ? null : "payload inválido") },
+  // Plataforma — somente super admin (profiles.is_platform_admin).
+  "set-organization-status": { permission: "platform.admin", path: "", rate: 10, validate: (p) => (isUuid(p.target_organization_id) && (p.status === "active" || p.status === "suspended") ? null : "payload inválido") },
+  "create-organization": { permission: "platform.admin", path: "", rate: 5, validate: validateNewOrganization },
 };
 
 const INVITABLE_ROLES = ["org_admin", "manager", "agent", "specialist"]; // nunca "superadmin"
@@ -60,6 +66,27 @@ function validateInvite(p: Json): string | null {
   if (typeof p.role !== "string" || !INVITABLE_ROLES.includes(p.role)) return "Perfil de acesso inválido.";
   if (p.full_name != null && (typeof p.full_name !== "string" || p.full_name.length > 120)) return "Nome inválido.";
   if (p.department_id != null && !isUuid(p.department_id)) return "Departamento inválido.";
+  return null;
+}
+
+function validateMemberUpdate(p: Json): string | null {
+  if (!isUuid(p.member_id)) return "Membro inválido.";
+  if (p.role != null && (typeof p.role !== "string" || !INVITABLE_ROLES.includes(p.role))) return "Perfil de acesso inválido.";
+  if (p.active != null && typeof p.active !== "boolean") return "Status inválido.";
+  if (p.department_ids != null && (!Array.isArray(p.department_ids) || p.department_ids.length > 50 || !p.department_ids.every(isUuid))) return "Departamentos inválidos.";
+  for (const k of ["full_name", "job_title"]) {
+    if (p[k] != null && (typeof p[k] !== "string" || (p[k] as string).length > 120)) return "Nome ou cargo inválido.";
+  }
+  if (typeof p.full_name === "string" && !p.full_name.trim()) return "Informe o nome.";
+  return null;
+}
+
+const PLANS = ["starter", "professional", "enterprise"];
+
+function validateNewOrganization(p: Json): string | null {
+  if (typeof p.name !== "string" || p.name.trim().length < 2 || p.name.trim().length > 120) return "Informe o nome da organização (2 a 120 caracteres).";
+  if (typeof p.slug !== "string" || !/^[a-z0-9-]{2,60}$/.test(p.slug)) return "Identificador inválido: use de 2 a 60 letras minúsculas, números ou hífen.";
+  if (p.plan != null && (typeof p.plan !== "string" || !PLANS.includes(p.plan))) return "Plano inválido.";
   return null;
 }
 
@@ -133,7 +160,13 @@ Deno.serve(async (req) => {
   if (invalid) return fail(422, "INVALID_PAYLOAD", invalid, trace, h);
 
   // 3. Autorização — executada COMO o usuário (RLS + has_permission)
-  const { data: allowed } = await userClient.rpc("has_permission", { p_org: body.organization_id, p_permission: spec.permission });
+  //    O super admin da plataforma pode agir em qualquer organização (suporte e implantação).
+  const { data: platformAdmin } = await userClient.rpc("is_platform_admin");
+  let allowed = platformAdmin === true;
+  if (!allowed && spec.permission !== "platform.admin") {
+    const { data } = await userClient.rpc("has_permission", { p_org: body.organization_id, p_permission: spec.permission });
+    allowed = data === true;
+  }
   if (!allowed) {
     await audit(admin, { organization_id: body.organization_id, user_id: u.user.id, action: body.action, entity: "gateway", result: "denied", trace_id: trace });
     return fail(403, "FORBIDDEN", "Você não tem permissão para esta ação.", trace, h);
@@ -145,6 +178,10 @@ Deno.serve(async (req) => {
   if (body.action === "get-media") {
     return await getMedia(admin, userClient, { orgId: body.organization_id!, userId: u.user.id, messageId: String(payload.message_id), trace, h });
   }
+  if (body.action === "update-member") return await updateMember(admin, { orgId: body.organization_id!, actorId: u.user.id, actorIsPlatformAdmin: platformAdmin === true, payload, trace, h });
+  if (body.action === "transfer-conversations") return await transferConversations(admin, { orgId: body.organization_id!, actorId: u.user.id, payload, trace, h });
+  if (body.action === "set-organization-status") return await setOrganizationStatus(admin, { actorId: u.user.id, payload, trace, h });
+  if (body.action === "create-organization") return await createOrganization(admin, { actorId: u.user.id, payload, trace, h });
   if (body.action === "invite-user") {
     return await inviteUser(admin, { orgId: body.organization_id!, actorId: u.user.id, payload, origin: appOrigin(req.headers.get("origin")), trace, h });
   }
@@ -440,4 +477,125 @@ async function sendReadReceipts(
   } finally {
     clearTimeout(timer);
   }
+}
+
+type Member = { id: string; user_id: string; role: string; active: boolean; department_ids: string[] | null };
+
+/**
+ * Edita um membro da organização: perfil de acesso, departamentos, ativo/inativo, nome e cargo.
+ * Regras: ninguém muda o próprio perfil nem se desativa; a organização nunca fica sem um
+ * administrador ativo; superadmin e contas da equipe da plataforma só são editados por ela.
+ */
+async function updateMember(
+  admin: SupabaseClient,
+  a: { orgId: string; actorId: string; actorIsPlatformAdmin: boolean; payload: Json; trace: string; h: Record<string, string> },
+): Promise<Response> {
+  const { orgId, actorId, payload: p, trace, h } = a;
+  const { data: m } = await admin.from("organization_members").select("id, user_id, role, active, department_ids").eq("id", p.member_id).eq("organization_id", orgId).maybeSingle<Member>();
+  if (!m) return fail(404, "NOT_FOUND", "Membro não encontrado.", trace, h);
+  const { data: target } = await admin.from("profiles").select("full_name, job_title, is_platform_admin").eq("id", m.user_id).maybeSingle();
+  if (m.role === "superadmin" || (target?.is_platform_admin && !a.actorIsPlatformAdmin)) {
+    return fail(403, "FORBIDDEN", "Este usuário é gerenciado pela equipe da plataforma.", trace, h);
+  }
+
+  const role = typeof p.role === "string" ? p.role : m.role;
+  const active = typeof p.active === "boolean" ? p.active : m.active;
+  if (m.user_id === actorId && (role !== m.role || !active)) {
+    return fail(422, "SELF_CHANGE", "Você não pode alterar o próprio perfil de acesso nem desativar o próprio acesso.", trace, h);
+  }
+  if (m.role === "org_admin" && m.active && (role !== "org_admin" || !active)) {
+    const { count } = await admin.from("organization_members").select("id", { count: "exact", head: true }).eq("organization_id", orgId).eq("role", "org_admin").eq("active", true).neq("id", m.id);
+    if (!count) return fail(409, "LAST_ADMIN", "A organização precisa de pelo menos um administrador ativo.", trace, h);
+  }
+
+  let departmentIds = m.department_ids ?? [];
+  if (Array.isArray(p.department_ids)) {
+    departmentIds = [...new Set(p.department_ids as string[])];
+    if (departmentIds.length) {
+      const { data: deps } = await admin.from("crm_departamentos").select("id").eq("organization_id", orgId).in("id", departmentIds);
+      if ((deps?.length ?? 0) !== departmentIds.length) return fail(422, "INVALID_PAYLOAD", "Departamento não pertence à organização.", trace, h);
+    }
+  }
+
+  const { error } = await admin.from("organization_members").update({ role, active, department_ids: departmentIds }).eq("id", m.id);
+  if (error) return fail(500, "UPDATE_FAILED", "Não foi possível salvar o membro.", trace, h);
+
+  const profilePatch: Json = {};
+  if (typeof p.full_name === "string") profilePatch.full_name = p.full_name.trim();
+  if (typeof p.job_title === "string") profilePatch.job_title = p.job_title.trim() || null;
+  if (Object.keys(profilePatch).length) await admin.from("profiles").update(profilePatch).eq("id", m.user_id);
+
+  await audit(admin, {
+    organization_id: orgId, user_id: actorId, action: "update-member", entity: "organization_members", entity_id: m.id, result: "success", trace_id: trace,
+    before_state: { role: m.role, active: m.active, department_ids: m.department_ids, full_name: target?.full_name, job_title: target?.job_title },
+    after_state: { role, active, department_ids: departmentIds, ...profilePatch },
+  });
+  return ok({ member_id: m.id, role, active, department_ids: departmentIds }, h);
+}
+
+/** Passa as conversas em aberto de um atendente para outro (ou deixa sem responsável). */
+async function transferConversations(
+  admin: SupabaseClient,
+  a: { orgId: string; actorId: string; payload: Json; trace: string; h: Record<string, string> },
+): Promise<Response> {
+  const { orgId, actorId, payload: p, trace, h } = a;
+  const from = String(p.from_user_id);
+  const to = isUuid(p.to_user_id) ? p.to_user_id : null;
+  if (to === from) return fail(422, "INVALID_PAYLOAD", "Escolha outro atendente para receber as conversas.", trace, h);
+  const { data: fromMember } = await admin.from("organization_members").select("id").eq("organization_id", orgId).eq("user_id", from).maybeSingle();
+  if (!fromMember) return fail(404, "NOT_FOUND", "Membro não encontrado.", trace, h);
+  if (to) {
+    const { data: toMember } = await admin.from("organization_members").select("id").eq("organization_id", orgId).eq("user_id", to).eq("active", true).maybeSingle();
+    if (!toMember) return fail(422, "INVALID_PAYLOAD", "O atendente de destino não está ativo nesta organização.", trace, h);
+  }
+  const { data: moved, error } = await admin
+    .from("crm_conversas")
+    .update({ assigned_user_id: to })
+    .eq("organization_id", orgId)
+    .eq("assigned_user_id", from)
+    .neq("status", "resolved")
+    .select("id");
+  if (error) return fail(500, "UPDATE_FAILED", "Não foi possível transferir as conversas.", trace, h);
+  await audit(admin, { organization_id: orgId, user_id: actorId, action: "transfer-conversations", entity: "crm_conversas", result: "success", trace_id: trace, after_state: { from_user_id: from, to_user_id: to, conversations: moved?.length ?? 0 } });
+  return ok({ moved: moved?.length ?? 0 }, h);
+}
+
+/** Suspende ou reativa uma organização inteira (todos os acessos dependem de status = active). */
+async function setOrganizationStatus(admin: SupabaseClient, a: { actorId: string; payload: Json; trace: string; h: Record<string, string> }): Promise<Response> {
+  const { actorId, payload: p, trace, h } = a;
+  const { data: org, error } = await admin.from("organizations").update({ status: p.status }).eq("id", p.target_organization_id).select("id, status").maybeSingle();
+  if (error) return fail(500, "UPDATE_FAILED", "Não foi possível alterar a organização.", trace, h);
+  if (!org) return fail(404, "NOT_FOUND", "Organização não encontrada.", trace, h);
+  await audit(admin, { organization_id: org.id, user_id: actorId, action: "set-organization-status", entity: "organizations", entity_id: org.id, result: "success", trace_id: trace, after_state: { status: org.status } });
+  return ok(org, h);
+}
+
+const DEFAULT_STAGES: { name: string; color: string; kind: string }[] = [
+  { name: "Novo lead", color: "#1AAFE2", kind: "open" },
+  { name: "Primeiro contato", color: "#38BDF8", kind: "open" },
+  { name: "Em qualificação", color: "#5B34E0", kind: "open" },
+  { name: "Lead qualificado", color: "#7424E7", kind: "open" },
+  { name: "Em negociação", color: "#A855F7", kind: "open" },
+  { name: "Convertido", color: "#22C55E", kind: "won" },
+  { name: "Perdido", color: "#EF4444", kind: "lost" },
+];
+
+/** Cria uma organização com configurações e o funil padrão. O admin é convidado em seguida (invite-user). */
+async function createOrganization(admin: SupabaseClient, a: { actorId: string; payload: Json; trace: string; h: Record<string, string> }): Promise<Response> {
+  const { actorId, payload: p, trace, h } = a;
+  const { data: org, error } = await admin
+    .from("organizations")
+    .insert({ name: String(p.name).trim(), slug: p.slug, plan: p.plan ?? "starter", status: "active", timezone: "America/Sao_Paulo" })
+    .select("id, name, slug, plan, status")
+    .single();
+  if (error) {
+    if (error.code === "23505") return fail(409, "SLUG_TAKEN", "Já existe uma organização com este identificador.", trace, h);
+    return fail(500, "CREATE_FAILED", "Não foi possível criar a organização.", trace, h);
+  }
+  const { data: pipe } = await admin.from("crm_pipelines").insert({ organization_id: org.id, name: "Vendas", is_default: true }).select("id").single();
+  if (pipe) {
+    await admin.from("crm_etapas").insert(DEFAULT_STAGES.map((s, i) => ({ organization_id: org.id, pipeline_id: pipe.id, name: s.name, color: s.color, kind: s.kind, position: i })));
+  }
+  await audit(admin, { organization_id: org.id, user_id: actorId, action: "create-organization", entity: "organizations", entity_id: org.id, result: "success", trace_id: trace, after_state: org });
+  return ok(org, h);
 }
