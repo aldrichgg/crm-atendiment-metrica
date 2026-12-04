@@ -16,7 +16,7 @@ O gateway **não confia** em identidade, organização, conexão, contato nem re
 |---|---|---|
 | `send-message` | inbox.reply | `conversation_id`, `message_type:"text"`, `content` (≤ 4096), `client_message_id` (uuid) |
 | `send-media` | inbox.reply | `conversation_id`, `client_message_id`, `media{path, mimetype, filename, size}` (arquivo já no bucket `crm-media`) |
-| `mark-as-read` | inbox.view | `conversation_id` — resolvida no próprio gateway (zera `unread_count`), não chama o n8n |
+| `mark-as-read` | inbox.view | `conversation_id` — o gateway zera `unread_count` e envia ao n8n (`crm/mark-as-read`) `instance`, `remote_jid` e `message_ids` das recebidas sem `read_at`; grava `read_at` nas confirmadas |
 | `takeover` / `release-ai` | inbox.takeover | `conversation_id` |
 | `transfer` / `assign` | inbox.transfer | `conversation_id`, `target_user_id?`, `target_department_id?` |
 | `close-conversation` / `reopen-conversation` | inbox.reply | `conversation_id` |

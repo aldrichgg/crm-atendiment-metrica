@@ -155,7 +155,7 @@ Deno.serve(async (req) => {
     // Lida como o usuário: se o RLS não permitir, a conversa "não existe".
     const { data: conv } = await userClient
       .from("crm_conversas")
-      .select("id, organization_id, contact_id, connection_id, handling_mode, assigned_user_id, status, handling_version, contact:crm_contatos(phone), connection:crm_conexoes(instance_name)")
+      .select("id, organization_id, contact_id, connection_id, handling_mode, assigned_user_id, status, handling_version, contact:crm_contatos(phone, whatsapp_jid, legacy_contact_reference), connection:crm_conexoes(instance_name)")
       .eq("id", payload.conversation_id)
       .eq("organization_id", body.organization_id)
       .maybeSingle();
@@ -166,12 +166,13 @@ Deno.serve(async (req) => {
     context = { conversation: conv };
   }
 
-  // Marcar como lida: só zera o contador do CRM (não envia confirmação de leitura ao WhatsApp).
-  // A conversa já foi lida COMO o usuário acima; se ele não a enxerga, a resposta foi 404.
+  // Marcar como lida: zera o contador do CRM e envia a confirmação de leitura (tiques azuis)
+  // ao WhatsApp via n8n. A conversa já foi lida COMO o usuário acima; se ele não a enxerga, foi 404.
   if (body.action === "mark-as-read") {
     const { error } = await admin.from("crm_conversas").update({ unread_count: 0 }).eq("id", payload.conversation_id).eq("organization_id", body.organization_id).gt("unread_count", 0);
     if (error) return fail(500, "UPDATE_FAILED", "Não foi possível marcar como lida.", trace, h);
-    return ok({ conversation_id: payload.conversation_id, unread_count: 0 }, h);
+    const receipts = await sendReadReceipts(admin, { orgId: body.organization_id!, userId: u.user.id, conv: context.conversation as Json, trace });
+    return ok({ conversation_id: payload.conversation_id, unread_count: 0, whatsapp_read: receipts }, h);
   }
 
   // 6. Operações de estado transacionais são feitas no banco ANTES do n8n
@@ -379,4 +380,64 @@ async function getMedia(
   const { data: signed, error: signErr } = await admin.storage.from(MEDIA_BUCKET).createSignedUrl(path, SIGNED_URL_TTL, download ? { download } : undefined);
   if (signErr || !signed?.signedUrl) return fail(500, "STORAGE_FAILED", "Não foi possível gerar o link da mídia.", trace, h);
   return ok({ url: signed.signedUrl, mimetype: mime, file_name: fileName, expires_in: SIGNED_URL_TTL }, h);
+}
+
+/** JID do contato no WhatsApp: o que veio da Evolution, ou o telefone no formato padrão. */
+function contactJid(contact: { phone?: string | null; whatsapp_jid?: string | null; legacy_contact_reference?: string | null } | null): string | null {
+  if (contact?.whatsapp_jid) return contact.whatsapp_jid;
+  if (contact?.legacy_contact_reference?.includes("@")) return contact.legacy_contact_reference;
+  const digits = contact?.phone?.replace(/\D/g, "");
+  return digits ? `${digits}@s.whatsapp.net` : null;
+}
+
+/**
+ * Confirmação de leitura no WhatsApp (tiques azuis) para as mensagens recebidas ainda sem read_at.
+ * Melhor esforço: uma falha aqui não desfaz o "marcar como lida" do CRM; as mensagens sem
+ * confirmação ficam com read_at nulo e são reenviadas na próxima vez que a conversa for lida.
+ */
+async function sendReadReceipts(
+  admin: SupabaseClient,
+  a: { orgId: string; userId: string; conv: Json; trace: string },
+): Promise<{ sent: number; failed: number } | null> {
+  const conv = a.conv as { id: string; contact?: { phone?: string | null; whatsapp_jid?: string | null; legacy_contact_reference?: string | null } | null; connection?: { instance_name?: string | null } | null };
+  const instance = conv.connection?.instance_name;
+  const remoteJid = contactJid(conv.contact ?? null);
+  if (!instance || !remoteJid || !N8N_BASE_URL || !N8N_WEBHOOK_SECRET) return null;
+
+  const { data: pending } = await admin
+    .from("crm_mensagens")
+    .select("id, external_message_id")
+    .eq("organization_id", a.orgId)
+    .eq("conversation_id", conv.id)
+    .eq("direction", "inbound")
+    .is("read_at", null)
+    .not("external_message_id", "is", null)
+    .order("created_at", { ascending: false })
+    .limit(20);
+  if (!pending?.length) return { sent: 0, failed: 0 };
+
+  const out = JSON.stringify({ action: "mark-as-read", organization_id: a.orgId, user_id: a.userId, trace_id: a.trace, payload: { instance, remote_jid: remoteJid, message_ids: pending.map((m) => m.external_message_id) }, sent_at: new Date().toISOString() });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(`${N8N_BASE_URL.replace(/\/$/, "")}/webhook/crm/mark-as-read`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Metrica-Token": N8N_WEBHOOK_SECRET, "X-Metrica-Signature": await hmac(out), "X-Trace-Id": a.trace },
+      body: out,
+      signal: controller.signal,
+    });
+    const json = (await res.json().catch(() => null)) as { success?: boolean; data?: { read?: string[] } } | null;
+    const read = new Set(json?.data?.read ?? []);
+    const ids = pending.filter((m) => read.has(m.external_message_id!)).map((m) => m.id);
+    if (ids.length) await admin.from("crm_mensagens").update({ read_at: new Date().toISOString() }).in("id", ids);
+    if (!res.ok || ids.length < pending.length) {
+      await audit(admin, { organization_id: a.orgId, user_id: a.userId, action: "mark-as-read", entity: "crm_conversas", entity_id: conv.id, result: "error", trace_id: a.trace, after_state: { status: res.status, sent: ids.length, failed: pending.length - ids.length } });
+    }
+    return { sent: ids.length, failed: pending.length - ids.length };
+  } catch (e) {
+    await audit(admin, { organization_id: a.orgId, user_id: a.userId, action: "mark-as-read", entity: "crm_conversas", entity_id: conv.id, result: "error", trace_id: a.trace, after_state: { timeout: (e as Error).name === "AbortError" } });
+    return { sent: 0, failed: pending.length };
+  } finally {
+    clearTimeout(timer);
+  }
 }
