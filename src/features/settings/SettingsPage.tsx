@@ -135,7 +135,7 @@ export function SettingsPage() {
                   <Input type="time" defaultValue={i === 5 ? "12:00" : "18:00"} className="w-28" />
                 </div>
               ))}
-              <p className="pt-2 text-xs text-muted-foreground">Usado pelas regras de distribuição, pela variável {"{{horario}}"} das respostas rápidas e pelo n8n.</p>
+              <p className="pt-2 text-xs text-muted-foreground">Usado pelas regras de distribuição, pela variável {"{{horario}}"} das respostas rápidas e pelas automações.</p>
               <SaveBar />
             </Card>
           )}
@@ -234,7 +234,7 @@ export function SettingsPage() {
                   ))}
                 </tbody>
               </table>
-              <p className="p-3 text-xs text-muted-foreground">Fonte da verdade: tabelas roles / permissions / role_permissions, aplicadas por RLS e pela Edge Function. Ocultar menus é apenas conveniência visual.</p>
+              <p className="p-3 text-xs text-muted-foreground">As permissões são verificadas no servidor a cada ação. Ocultar menus é apenas conveniência visual.</p>
             </Card>
           )}
 
@@ -244,8 +244,8 @@ export function SettingsPage() {
                 ["Cadastro público desabilitado", "Acesso apenas por convite.", true],
                 ["Sessão expira após inatividade", "8 horas sem atividade.", true],
                 ["Exportações exigem permissão e são auditadas", "contacts.export", true],
-                ["Mídias privadas com URL temporária", "Supabase Storage com URLs assinadas (60 s).", true],
-                ["Autenticação em dois fatores", "Disponível via Supabase Auth MFA — a configurar.", false],
+                ["Mídias privadas com URL temporária", "Arquivos em armazenamento privado, com links temporários.", true],
+                ["Autenticação em dois fatores", "A configurar.", false],
               ].map(([t, d, on]) => (
                 <div key={t as string} className="flex items-center justify-between gap-3 rounded-sm border border-border p-3">
                   <div><div className="font-medium">{t}</div><div className="text-xs text-muted-foreground">{d}</div></div>

@@ -195,7 +195,7 @@ Deno.serve(async (req) => {
 
   // 8. Encaminha ao n8n com assinatura HMAC e timeout. Sem retentativa automática
   //    para ações que enviam mensagens (evita duplicidade).
-  if (!N8N_BASE_URL || !N8N_WEBHOOK_SECRET) return fail(503, "NOT_CONFIGURED", "Integração com o n8n não configurada.", trace, h);
+  if (!N8N_BASE_URL || !N8N_WEBHOOK_SECRET) return fail(503, "NOT_CONFIGURED", "Integração não configurada.", trace, h);
   const out = JSON.stringify({ action: body.action, organization_id: body.organization_id, user_id: u.user.id, trace_id: trace, payload, context, sent_at: new Date().toISOString() });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -335,7 +335,7 @@ async function getMedia(
     // Áudio do WhatsApp é OGG/Opus, que o Safari/iPhone não toca: a Evolution converte para MP4 (AAC).
     const isAudio = msg.message_type === "audio";
     if (!msg.external_message_id || !instance) return fail(404, "MEDIA_UNAVAILABLE", "Mídia indisponível.", trace, h);
-    if (!N8N_BASE_URL || !N8N_WEBHOOK_SECRET) return fail(503, "NOT_CONFIGURED", "Integração com o n8n não configurada.", trace, h);
+    if (!N8N_BASE_URL || !N8N_WEBHOOK_SECRET) return fail(503, "NOT_CONFIGURED", "Integração não configurada.", trace, h);
 
     const out = JSON.stringify({ action: "get-media", organization_id: orgId, user_id: userId, trace_id: trace, payload: { instance, external_message_id: msg.external_message_id, convert_to_mp4: isAudio }, sent_at: new Date().toISOString() });
     const controller = new AbortController();

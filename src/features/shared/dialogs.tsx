@@ -120,7 +120,7 @@ export function FollowupDialog({ open, onOpenChange, contactId, contactName }: {
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>Agendar follow-up</DialogTitle>
-          <DialogDescription>A execução é feita pelo backend (n8n) — não depende do navegador aberto.</DialogDescription>
+          <DialogDescription>O envio é feito automaticamente — não depende do navegador aberto.</DialogDescription>
         </DialogHeader>
         <form id="fu-form" onSubmit={form.handleSubmit((v) => action.mutate(v))} className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
@@ -277,7 +277,7 @@ export function TaskDialog({ open, onOpenChange, contactId, opportunityId, defau
             <Label>Descrição</Label>
             <Textarea rows={2} {...form.register("description")} />
           </div>
-          <p className="text-[11px] text-muted-foreground">Lembretes são enviados pelo backend conforme suas preferências de notificação.</p>
+          <p className="text-[11px] text-muted-foreground">Lembretes são enviados automaticamente conforme suas preferências de notificação.</p>
         </form>
         <DialogFooter>
           <Button variant="secondary" onClick={() => onOpenChange(false)}>

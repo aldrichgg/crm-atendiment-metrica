@@ -95,7 +95,7 @@ export function MarketingPage() {
                 ))}
               </div>
               <p className="text-xs text-muted-foreground">
-                O workflow "Sao Matheus - Sheets para Meta Lead CAPI" (G2f4uk4ALhYG1vc2) é preservado. Eventos de conversão para a Meta usam event_id idempotente para não duplicar envios.
+                Eventos de conversão para a Meta usam event_id idempotente para não duplicar envios.
               </p>
             </Card>
           </>

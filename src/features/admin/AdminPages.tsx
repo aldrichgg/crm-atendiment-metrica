@@ -226,7 +226,7 @@ export function AdminSettings() {
       <div className="p-4 md:p-6">
         <Card className="space-y-3 p-5 text-[13px]">
           <p>Configurações globais (limites padrão, recursos habilitados por plano, políticas de retenção padrão) ficam em tabelas restritas a administradores da plataforma.</p>
-          <p className="text-muted-foreground">Segredos (Evolution API, n8n, OpenAI) são mantidos como secrets das Edge Functions / Supabase Vault — nunca nesta interface.</p>
+          <p className="text-muted-foreground">Chaves e segredos das integrações ficam apenas no servidor — nunca nesta interface.</p>
         </Card>
       </div>
     </>

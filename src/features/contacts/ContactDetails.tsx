@@ -76,8 +76,8 @@ export function AiInsightsCard({ contact }: { contact: Contact }) {
         size="xs"
         className="mt-2 h-auto text-xs"
         onClick={() =>
-          toast.info("Solicitação enviada ao n8n.", {
-            description: "Executado pelo workflow via POST /webhook/crm/summarize-conversation.",
+          toast.info("Resumo solicitado.", {
+            description: "O resumo aparece aqui quando ficar pronto.",
           })
         }
       >

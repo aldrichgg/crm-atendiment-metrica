@@ -18,21 +18,22 @@ export const AGENT_STATUS: Record<Agent["status"], { label: string; variant: "su
 };
 
 export function AgentsPage() {
-  const { org } = useSession();
+  const { org, profile } = useSession();
+  const internal = !!profile?.is_platform_admin;
   const agents = useAgents();
   const deps = useDepartments();
   const conns = useConnections();
 
   return (
     <ScrollPage>
-      <PageHeader title="Agentes de IA" description="Agentes executados no n8n e monitorados pela Metrica CRM" />
+      <PageHeader title="Agentes de IA" description="Agentes de atendimento monitorados pela Metrica CRM" />
       <div className="p-4 md:p-6">
         {agents.isError ? (
           <ErrorState error={agents.error} onRetry={() => agents.refetch()} />
         ) : agents.isLoading ? (
           <LoadingSkeleton variant="cards" rows={3} />
         ) : agents.data!.length === 0 ? (
-          <EmptyState icon={Bot} title="Nenhum agente nesta organização" description="Agentes são vinculados a workflows existentes no n8n pela equipe Metrica IA." />
+          <EmptyState icon={Bot} title="Nenhum agente nesta organização" description="Os agentes são configurados pela equipe Metrica IA." />
         ) : (
           <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
             {agents.data!.map((a) => (
@@ -67,11 +68,13 @@ export function AgentsPage() {
                   ))}
                 </div>
                 <div className="mt-4 space-y-1.5 border-t border-border pt-3 text-xs text-muted-foreground">
-                  <div className="flex items-center gap-2">
-                    <Workflow className="h-3.5 w-3.5" />
-                    <span className="truncate">{a.n8n_workflow_name}</span>
-                    <code className="ml-auto rounded bg-surface-elevated px-1 font-mono text-[10px]">{a.n8n_workflow_id}</code>
-                  </div>
+                  {internal && (
+                    <div className="flex items-center gap-2">
+                      <Workflow className="h-3.5 w-3.5" />
+                      <span className="truncate">{a.n8n_workflow_name}</span>
+                      <code className="ml-auto rounded bg-surface-elevated px-1 font-mono text-[10px]">{a.n8n_workflow_id}</code>
+                    </div>
+                  )}
                   <div className="flex items-center gap-2">
                     <MessageCircle className="h-3.5 w-3.5" />
                     {conns.data?.find((c) => c.id === a.connection_id)?.name ?? "—"}

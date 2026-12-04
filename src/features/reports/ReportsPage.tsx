@@ -141,7 +141,7 @@ export function ReportsPage() {
               </table>
             </div>
           )}
-          <p className="p-4 text-[11px] text-muted-foreground">Critérios de cálculo documentados em docs/METRICAS.md. Métricas de contatos, conversas e oportunidades não são misturadas.</p>
+          <p className="p-4 text-[11px] text-muted-foreground">Métricas de contatos, conversas e oportunidades não são misturadas.</p>
         </Card>
       </div>
     </ScrollPage>

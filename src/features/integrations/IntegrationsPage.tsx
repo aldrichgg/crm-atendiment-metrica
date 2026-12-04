@@ -35,7 +35,7 @@ export function IntegrationCard({ i }: { i: Integration }) {
           size="xs"
           variant="secondary"
           className="mt-3 self-start"
-          onClick={() => toast.info("Verificação solicitada.", { description: "Executada pelo servidor (POST /webhook/crm/check-connection). Só aparece como conectada após validação real." })}
+          onClick={() => toast.info("Verificação solicitada.", { description: "Só aparece como conectada após validação real." })}
         >
           <RefreshCw /> Verificar conexão
         </Button>
@@ -54,7 +54,7 @@ export function IntegrationsPage() {
       <PageHeader title="Conexões e integrações" description="Status real das integrações. Nenhuma credencial privada é exibida ou armazenada no navegador." />
       <div className="space-y-6 p-4 md:p-6">
         <section className="space-y-3">
-          <SectionTitle>Instâncias de WhatsApp (Evolution API)</SectionTitle>
+          <SectionTitle>Números de WhatsApp</SectionTitle>
           {conns.data?.map((c) => (
             <Card key={c.id} className="flex flex-wrap items-center gap-4 p-4">
               <span className="flex h-10 w-10 items-center justify-center rounded-md bg-success/10 text-success">
@@ -71,7 +71,7 @@ export function IntegrationsPage() {
               <IntegrationStatusBadge status={c.status} />
               <PermissionGuard permission="integrations.manage">
                 <div className="flex gap-1.5">
-                  <Button size="xs" variant="secondary" onClick={() => toast.info("QR Code é obtido pelo servidor quando suportado pela versão instalada da Evolution API.")}>
+                  <Button size="xs" variant="secondary" onClick={() => toast.info("Para gerar um novo QR Code, fale com a equipe Metrica IA.")}>
                     <QrCode /> QR Code
                   </Button>
                   <Button size="xs" variant="ghost" onClick={() => toast.info("Reconexão solicitada.")}>

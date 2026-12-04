@@ -105,7 +105,7 @@ export function FollowupsPage() {
     },
     { key: "reason", header: "Motivo", cell: (f) => <span className="block max-w-[220px] truncate">{f.reason}</span> },
     { key: "message", header: "Mensagem planejada", cell: (f) => <span className="block max-w-[260px] truncate text-muted-foreground" title={f.planned_message}>{f.planned_message}</span> },
-    { key: "assignee", header: "Responsável", cell: (f) => (f.assigned_user_id ? names.get(f.assigned_user_id) : <span className="text-muted-foreground">Backend (n8n)</span>) },
+    { key: "assignee", header: "Responsável", cell: (f) => (f.assigned_user_id ? names.get(f.assigned_user_id) : <span className="text-muted-foreground">Automático</span>) },
     { key: "last", header: "Último contato", cell: (f) => <span className="whitespace-nowrap text-muted-foreground">{relative(f.last_contact_at)}</span> },
     {
       key: "next",
@@ -216,7 +216,7 @@ export function FollowupsPage() {
           </div>
         </div>
         <WarningInline>
-          O agendamento e o envio são executados pelo backend (n8n, estrutura CREATE_FOLLOWUP / FOLLOWUP). Follow-ups automáticos e por IA são pausados quando um atendente assume a conversa e retomados ao devolver à IA.
+          O agendamento e o envio são automáticos. Follow-ups automáticos e por IA são pausados quando um atendente assume a conversa e retomados ao devolver à IA.
         </WarningInline>
       </PageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">

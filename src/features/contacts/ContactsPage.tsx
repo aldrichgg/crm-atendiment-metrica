@@ -272,7 +272,7 @@ export function ContactsPage() {
   const openConversation = async (contactId: string) => {
     const convs = await repo.listContactConversations(ctx, contactId);
     if (convs[0]) navigate(`/app/inbox/${convs[0].id}`);
-    else toast.info("Este contato ainda não possui conversa.", { description: "Conversas são iniciadas pelo cliente ou por um disparo autorizado via n8n." });
+    else toast.info("Este contato ainda não possui conversa.", { description: "Conversas são iniciadas pelo cliente ou por um disparo autorizado." });
   };
 
   const exportCsv = async () => {

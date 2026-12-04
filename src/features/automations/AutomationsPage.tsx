@@ -1,3 +1,4 @@
+import { useSession } from "@/app/session";
 import { ArrowRight, Workflow, Zap, PlayCircle } from "lucide-react";
 import { useAutomations } from "@/hooks/queries";
 import { ScrollPage } from "@/components/layout/AppShell";
@@ -8,15 +9,16 @@ import { int, relative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export const TRIGGERS = ["Novo lead", "Nova mensagem", "Mudança de etapa", "Lead qualificado", "Lead encaminhado", "Atendimento finalizado", "Conversão registrada", "Follow-up pendente", "Tarefa vencida", "Atendimento sem resposta", "Mudança de responsável"];
-export const ACTIONS = ["Enviar mensagem", "Criar tarefa", "Adicionar etiqueta", "Alterar etapa", "Atribuir atendente", "Encaminhar ao especialista", "Ativar ou desativar IA", "Agendar follow-up", "Registrar conversão", "Executar workflow autorizado"];
+export const ACTIONS = ["Enviar mensagem", "Criar tarefa", "Adicionar etiqueta", "Alterar etapa", "Atribuir atendente", "Encaminhar ao especialista", "Ativar ou desativar IA", "Agendar follow-up", "Registrar conversão", "Executar automação autorizada"];
 
 const STATUS = { active: ["Ativa", "success"], paused: ["Pausada", "warning"], draft: ["Contrato documentado", "outline"] } as const;
 
 export function AutomationsPage() {
   const q = useAutomations();
+  const internal = !!useSession().profile?.is_platform_admin;
   return (
     <ScrollPage>
-      <PageHeader title="Automações" description="Regras comerciais executadas no n8n. A Metrica CRM monitora e documenta — não há um segundo motor de execução no navegador." />
+      <PageHeader title="Automações" description="Regras comerciais executadas automaticamente no servidor e monitoradas pela Metrica CRM." />
       <div className="space-y-6 p-4 md:p-6">
         {q.isError ? (
           <ErrorState error={q.error} onRetry={() => q.refetch()} />
@@ -61,10 +63,12 @@ export function AutomationsPage() {
                       <div className="text-muted-foreground">Última execução</div>
                       <div>{relative(a.last_run_at)}</div>
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-muted-foreground">Workflow</div>
-                      <div className="truncate font-mono text-[11px]" title={a.n8n_workflow_name ?? ""}>{a.n8n_workflow_id ?? "a implementar"}</div>
-                    </div>
+                    {internal && (
+                      <div className="min-w-0">
+                        <div className="text-muted-foreground">Workflow</div>
+                        <div className="truncate font-mono text-[11px]" title={a.n8n_workflow_name ?? ""}>{a.n8n_workflow_id ?? "a implementar"}</div>
+                      </div>
+                    )}
                   </div>
                 </Card>
               );
@@ -81,7 +85,7 @@ export function AutomationsPage() {
             <div className="flex flex-wrap gap-1.5">{ACTIONS.map((t) => <Badge key={t}>{t}</Badge>)}</div>
           </Card>
         </div>
-        <p className="text-[11px] text-muted-foreground">Contratos de evento documentados em docs/API_CONTRACTS.md. Novas automações são publicadas no n8n após teste e autorização.</p>
+        <p className="text-[11px] text-muted-foreground">Novas automações são publicadas pela equipe Metrica IA após teste e autorização.</p>
       </div>
     </ScrollPage>
   );

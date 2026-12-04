@@ -20,17 +20,18 @@ import { AGENT_STATUS } from "./AgentsPage";
 
 function Unsupported({ children }: { children: React.ReactNode }) {
   return (
-    <Tooltip content="Requer endpoint autorizado no backend (POST /webhook/crm/update-agent-status). Ainda não implementado.">
+    <Tooltip content="Disponível em breve. Fale com a equipe Metrica IA para pausar ou ativar o agente.">
       <span className="inline-flex">{children}</span>
     </Tooltip>
   );
 }
 
-const NODES = ["Webhook", "If1", "PARSE", "GET_USER", "CREATE_USER", "SET_USER", "GET_ATENDIMENTO", "SET_ATENDIMENTO", "SWITCH_PRINCIPAL", "LIGA-DESLIGA", "Switch1", "ON_AGENT", "OFF_AGENT", "RECEPCIONISTA", "AGENTE_OFF", "Enviar texto", "Enviar texto1", "encaminhamento_especialista", "CREATE_FOLLOWUP", "GET_FOLLOWUP", "UPDATE_FOLLOWP", "FOLLOWUP", "Postgres Chat Memory", "Supabase Vector Store", "AUDIO", "IMAGEM"];
 
 export function AgentPage() {
   const { agentId = "" } = useParams();
-  const { ctx } = useSession();
+  const { ctx, profile } = useSession();
+  // Detalhes técnicos internos (workflow, nós) só para a equipe da plataforma.
+  const internal = !!profile?.is_platform_admin;
   const agent = useQuery({ queryKey: ["agents", ctx.orgId, agentId], queryFn: () => repo.getAgent(ctx, agentId) });
   const convs = useQuery({ queryKey: ["conversations", ctx.orgId, { tab: "ai" }], queryFn: () => repo.listConversations(ctx, { tab: "ai" }) });
   const disabled = useQuery({ queryKey: ["contacts", ctx.orgId, "ai-off"], queryFn: () => repo.listContacts(ctx, { aiStatus: "off", page: 1, pageSize: 50, sort: { field: "last_interaction_at", dir: "desc" } }) });
@@ -84,7 +85,7 @@ export function AgentPage() {
           <TabsTrigger value="history">Histórico</TabsTrigger>
           <TabsTrigger value="kb">Base de conhecimento</TabsTrigger>
           <TabsTrigger value="settings">Configurações</TabsTrigger>
-          <TabsTrigger value="integrations">Integrações</TabsTrigger>
+          {internal && <TabsTrigger value="integrations">Integrações</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="overview" className="space-y-4 py-4">
@@ -97,14 +98,12 @@ export function AgentPage() {
             <MetricCard label="Falhas (7 dias)" value={int(a.stats.failures_7d)} tone={a.stats.failures_7d ? "danger" : "default"} />
           </div>
           <Card className="grid grid-cols-2 gap-4 p-4 md:grid-cols-4">
-            <Field label="Workflow associado">{a.n8n_workflow_name}</Field>
-            <Field label="ID do workflow"><code className="font-mono text-xs">{a.n8n_workflow_id}</code></Field>
+            {internal && <Field label="Workflow associado">{a.n8n_workflow_name}</Field>}
+            {internal && <Field label="ID do workflow"><code className="font-mono text-xs">{a.n8n_workflow_id}</code></Field>}
             <Field label="Canal">{conns.data?.find((c) => c.id === a.connection_id)?.name ?? "—"}</Field>
             <Field label="Departamento">{deps.data?.find((d) => d.id === a.department_id)?.name ?? "—"}</Field>
             <Field label="Função">{a.role_label}</Field>
             <Field label="Última atividade">{relative(a.last_activity_at)}</Field>
-            <Field label="Controle de IA por contato">contatos_agente.agente (recepcionista / off)</Field>
-            <Field label="Memória">Postgres Chat Memory (separada do histórico do CRM)</Field>
           </Card>
         </TabsContent>
 
@@ -163,7 +162,7 @@ export function AgentPage() {
 
         <TabsContent value="kb" className="space-y-3 py-4">
           <div className="flex items-start gap-2 rounded-sm border border-border bg-surface p-3 text-xs text-muted-foreground">
-            <Database className="mt-0.5 h-4 w-4 shrink-0" /> Base vetorial no Supabase (Supabase Vector Store), consultada pelo agente no n8n. Somente leitura nesta versão.
+            <Database className="mt-0.5 h-4 w-4 shrink-0" /> Conteúdos que o agente consulta para responder. Somente leitura nesta versão.
           </div>
           {a.knowledge_base.map((k) => (
             <Card key={k.title} className="flex items-center gap-3 p-3">
@@ -182,7 +181,7 @@ export function AgentPage() {
         <TabsContent value="settings" className="space-y-4 py-4">
           <div className="flex items-start gap-2 rounded-sm border border-warning/30 bg-warning/10 p-3 text-xs text-warning">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            Alterações administrativas no agente exigem integração específica e autorizada com o n8n. Nada abaixo altera o workflow de produção nesta versão.
+            Alterações no agente são feitas pela equipe Metrica IA. Nada abaixo altera o agente em produção nesta versão.
           </div>
           <Card className="space-y-4 p-4">
             <div className="grid gap-4 md:grid-cols-2">
@@ -198,37 +197,27 @@ export function AgentPage() {
             <div className="flex items-center justify-between gap-4 rounded-sm border border-border p-3">
               <div>
                 <div className="text-[13px] font-medium">Transferir ao especialista quando o lead for qualificado</div>
-                <div className="text-xs text-muted-foreground">Executado pelo nó encaminhamento_especialista e pelo workflow tyhmxljITs1dmAkP.</div>
+                <div className="text-xs text-muted-foreground">O agente encaminha automaticamente os leads qualificados.</div>
               </div>
               <Switch checked disabled />
             </div>
             <div className="flex items-center justify-between gap-4 rounded-sm border border-border p-3">
               <div>
                 <div className="flex items-center gap-1.5 text-[13px] font-medium"><Lock className="h-3.5 w-3.5" /> Prompt de produção</div>
-                <div className="text-xs text-muted-foreground">Bloqueado. Alterações no prompt do agente RECEPCIONISTA exigem autorização e processo de publicação.</div>
+                <div className="text-xs text-muted-foreground">Bloqueado. Alterações nas instruções do agente exigem autorização e processo de publicação.</div>
               </div>
               <Badge variant="outline">Somente leitura</Badge>
             </div>
           </Card>
         </TabsContent>
 
-        <TabsContent value="integrations" className="space-y-3 py-4">
-          <Card className="p-4">
-            <SectionTitle>Nós relevantes do workflow</SectionTitle>
-            <div className="mt-3 flex flex-wrap gap-1.5">
-              {NODES.map((n) => (
-                <code key={n} className="rounded-[6px] border border-border bg-surface-elevated px-1.5 py-0.5 font-mono text-[11px]">
-                  {n}
-                </code>
-              ))}
-            </div>
-          </Card>
+        {internal && <TabsContent value="integrations" className="space-y-3 py-4">
           {[
-            { icon: Workflow, t: "n8n", d: `${a.n8n_workflow_name} (${a.n8n_workflow_id}) — preservado, não substituído.` },
-            { icon: MessageCircle, t: "Evolution API", d: "Envio/recebimento de mensagens via n8n. Chave nunca exposta ao navegador." },
-            { icon: Shield, t: "OpenAI", d: "Credencial gerenciada no n8n." },
-            { icon: Clock, t: "Redis", d: "Agrupamento de mensagens e sessões no backend." },
-            { icon: FileText, t: "Supabase", d: "contatos_agente, follow_up, memória PostgreSQL e documentos vetoriais." },
+            { icon: Workflow, t: "Automação", d: `${a.n8n_workflow_name} (${a.n8n_workflow_id})` },
+            { icon: MessageCircle, t: "WhatsApp", d: "Envio e recebimento de mensagens. Chaves nunca expostas ao navegador." },
+            { icon: Shield, t: "Modelo de IA", d: "Credencial gerenciada no servidor." },
+            { icon: Clock, t: "Sessões", d: "Agrupamento de mensagens e sessões no servidor." },
+            { icon: FileText, t: "Banco de dados", d: "Controle da IA por contato, follow-ups, memória e base de conhecimento." },
           ].map((x) => (
             <Card key={x.t} className="flex items-center gap-3 p-3">
               <x.icon className="h-4 w-4 text-muted-foreground" />
@@ -238,7 +227,7 @@ export function AgentPage() {
               </div>
             </Card>
           ))}
-        </TabsContent>
+        </TabsContent>}
       </Tabs>
     </ScrollPage>
   );

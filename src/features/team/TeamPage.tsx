@@ -167,7 +167,7 @@ export function TeamPage() {
   const deps = useDepartments();
   const [invite, setInvite] = useState(false);
   const depName = (ids: string[]) => ids.map((id) => deps.data?.find((d) => d.id === id)?.name).filter(Boolean).join(", ") || "—";
-  const adminAction = () => toast.info("Ação registrada.", { description: "Validada no backend e auditada." });
+  const adminAction = () => toast.info("Ação registrada.", { description: "Validada e registrada no histórico." });
 
   const columns: Column<TeamMember>[] = [
     {

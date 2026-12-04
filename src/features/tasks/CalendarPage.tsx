@@ -139,7 +139,7 @@ export function CalendarPage() {
             })}
           </div>
         )}
-        <p className="mt-3 text-[11px] text-muted-foreground">Clique duas vezes em um dia para criar um compromisso. Lembretes são enviados pelo backend. A sincronização com o Google Calendar ainda não está implementada.</p>
+        <p className="mt-3 text-[11px] text-muted-foreground">Clique duas vezes em um dia para criar um compromisso. Lembretes são enviados automaticamente. A sincronização com o Google Calendar ainda não está implementada.</p>
       </div>
       <TaskDialog open={!!newAt} onOpenChange={(v) => !v && setNewAt(null)} defaultDue={newAt ?? undefined} />
     </div>

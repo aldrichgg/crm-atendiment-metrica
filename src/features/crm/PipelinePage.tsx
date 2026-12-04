@@ -76,7 +76,7 @@ function StageSettingsDialog({ open, onOpenChange, pipelineId, stages }: { open:
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>Configurar etapas</DialogTitle>
-          <DialogDescription>Renomeie, altere cores, reordene ou crie etapas. Automações por etapa são executadas no n8n (gatilho "Mudança de etapa").</DialogDescription>
+          <DialogDescription>Renomeie, altere cores, reordene ou crie etapas. Automações por etapa são executadas automaticamente (gatilho "Mudança de etapa").</DialogDescription>
         </DialogHeader>
         <div className="max-h-[50vh] space-y-1.5 overflow-y-auto">
           {draft.map((s, i) => (

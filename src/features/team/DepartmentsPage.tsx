@@ -16,7 +16,7 @@ export const DISTRIBUTION_LABEL: Record<Department["distribution"], string> = {
   round_robin: "Round robin",
   available: "Atendente disponível",
   least_busy: "Menor quantidade de conversas",
-  n8n_rule: "Regra personalizada no n8n",
+  n8n_rule: "Regra personalizada",
 };
 
 export function DepartmentsPage() {
@@ -28,7 +28,7 @@ export function DepartmentsPage() {
 
   return (
     <ScrollPage>
-      <PageHeader title="Departamentos" description="Equipes, filas e regras de distribuição. A distribuição é executada no backend com controle de concorrência." />
+      <PageHeader title="Departamentos" description="Equipes, filas e regras de distribuição. A distribuição é automática e evita atribuições duplicadas." />
       <div className="p-4 md:p-6">
         {deps.isLoading ? (
           <LoadingSkeleton variant="cards" rows={4} />

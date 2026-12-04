@@ -387,7 +387,7 @@ export function DashboardPage() {
               <Card>
                 <div className="px-4 pt-3.5">
                   <h3 className="text-[13px] font-semibold">Performance dos agentes de IA</h3>
-                  <p className="text-xs text-muted-foreground">Execução no n8n · métricas registradas no CRM</p>
+                  <p className="text-xs text-muted-foreground">Execução automática · métricas registradas no CRM</p>
                 </div>
                 <div className="space-y-2 p-4">
                   {d.agents.length === 0 && <EmptyState compact icon={Bot} title="Nenhum agente" />}
@@ -416,7 +416,7 @@ export function DashboardPage() {
             </div>
 
             <p className="text-[11px] text-muted-foreground">
-              Gerado em {dateTime(d.generated_at)} · Critérios em docs/METRICAS.md
+              Gerado em {dateTime(d.generated_at)}
             </p>
           </>
         )}
