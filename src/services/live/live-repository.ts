@@ -7,7 +7,7 @@
  */
 import { GatewayError } from "@/types/api";
 import type { Agent, Automation, Connection, Contact, Department, Conversation, Message, Organization, Profile, RoleKey } from "@/types/domain";
-import type { CrmRepository, Ctx, ConversationView, InviteMemberResult } from "../repository";
+import type { CrmRepository, Ctx, ConversationView, InviteMemberResult, MediaLink } from "../repository";
 import { computeDashboard } from "../analytics";
 import { callGateway } from "./gateway";
 import { supabase } from "./supabase-client";
@@ -160,6 +160,9 @@ export const liveRepository: CrmRepository = {
     if (before) query = query.lt("created_at", before);
     const rows = await q<Message[]>(query);
     return { items: rows.slice(0, limit).reverse(), hasMore: rows.length > limit };
+  },
+  async getMediaLink(ctx, messageId) {
+    return callGateway<MediaLink>("get-media", { message_id: messageId }, org(ctx));
   },
   async sendMessage(ctx, input) {
     const action = input.message_type === "text" ? "send-message" : "send-media";

@@ -12,6 +12,7 @@
 // criados no n8n (ver docs/API_CONTRACTS.md). Não publicar antes de testar.
 // ════════════════════════════════════════════════════════════════════
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
+import { decodeBase64 } from "jsr:@std/encoding@1/base64";
 
 const N8N_BASE_URL = Deno.env.get("N8N_BASE_URL") ?? "";
 const N8N_WEBHOOK_SECRET = Deno.env.get("N8N_WEBHOOK_SECRET") ?? "";
@@ -48,6 +49,8 @@ const ACTIONS: Record<string, { permission: string; path: string; rate: number; 
   "sync-contact": { permission: "contacts.edit", path: "sync-contact", rate: 20, validate: (p) => (isUuid(p.contact_id) ? null : "contact_id inválido") },
   // Executada aqui mesmo (não vai ao n8n): cria o usuário no Supabase Auth e o vínculo com a organização.
   "invite-user": { permission: "team.manage", path: "", rate: 10, validate: validateInvite },
+  // Mídia de uma mensagem: guarda no Storage na 1ª vez (via n8n → Evolution) e devolve um link assinado.
+  "get-media": { permission: "inbox.view", path: "get-media", rate: 120, validate: (p) => (isUuid(p.message_id) ? null : "message_id inválido") },
 };
 
 const INVITABLE_ROLES = ["org_admin", "manager", "agent", "specialist"]; // nunca "superadmin"
@@ -139,6 +142,9 @@ Deno.serve(async (req) => {
   // 4. Rate limit
   if (await rateLimited(admin, u.user.id, body.action!, spec.rate)) return fail(429, "RATE_LIMITED", "Muitas solicitações. Aguarde um instante.", trace, h);
 
+  if (body.action === "get-media") {
+    return await getMedia(admin, userClient, { orgId: body.organization_id!, userId: u.user.id, messageId: String(payload.message_id), trace, h });
+  }
   if (body.action === "invite-user") {
     return await inviteUser(admin, { orgId: body.organization_id!, actorId: u.user.id, payload, origin: appOrigin(req.headers.get("origin")), trace, h });
   }
@@ -273,4 +279,90 @@ async function inviteUser(
 
   await audit(admin, { organization_id: orgId, user_id: actorId, action: "invite-user", entity: "organization_members", entity_id: userId, result: "success", trace_id: trace, after_state: { email, role, department_id: departmentId, existing_account: confirmed } });
   return ok({ user_id: userId, status: confirmed ? "added" : "invited", invite_link: inviteLink }, h);
+}
+
+const MEDIA_BUCKET = "crm-media";
+const MEDIA_TYPES = ["image", "audio", "video", "document"];
+const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
+const SIGNED_URL_TTL = 60 * 60; // 1 h
+const EXT: Record<string, string> = {
+  "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif",
+  "audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/aac": "aac", "audio/amr": "amr",
+  "video/mp4": "mp4", "video/3gpp": "3gp", "video/quicktime": "mov",
+  "application/pdf": "pdf",
+};
+
+function extFor(mime: string, fileName: string | null) {
+  const fromName = fileName?.match(/\.([a-z0-9]{1,8})$/i)?.[1]?.toLowerCase();
+  return fromName ?? EXT[mime.split(";")[0]!.trim().toLowerCase()] ?? "bin";
+}
+
+/**
+ * Link temporário para a mídia de uma mensagem. A mensagem é lida COMO o usuário (RLS):
+ * quem não vê a conversa não obtém a mídia. Na primeira vez, baixa o arquivo pela
+ * Evolution (via n8n, que guarda a credencial), salva no bucket privado e grava media_path.
+ */
+async function getMedia(
+  admin: SupabaseClient,
+  userClient: SupabaseClient,
+  a: { orgId: string; userId: string; messageId: string; trace: string; h: Record<string, string> },
+): Promise<Response> {
+  const { orgId, userId, messageId, trace, h } = a;
+  const { data: msg } = await userClient
+    .from("crm_mensagens")
+    .select("id, conversation_id, message_type, external_message_id, media_path, media_mimetype, media_filename, connection:crm_conexoes(instance_name)")
+    .eq("id", messageId)
+    .eq("organization_id", orgId)
+    .maybeSingle();
+  if (!msg) return fail(404, "NOT_FOUND", "Mensagem não encontrada.", trace, h);
+  if (!MEDIA_TYPES.includes(msg.message_type)) return fail(422, "NOT_MEDIA", "Esta mensagem não tem mídia.", trace, h);
+
+  let path: string | null = msg.media_path;
+  let mime: string | null = msg.media_mimetype;
+  let fileName: string | null = msg.media_filename;
+
+  if (!path) {
+    const instance = (msg.connection as { instance_name?: string } | null)?.instance_name;
+    if (!msg.external_message_id || !instance) return fail(404, "MEDIA_UNAVAILABLE", "Mídia indisponível.", trace, h);
+    if (!N8N_BASE_URL || !N8N_WEBHOOK_SECRET) return fail(503, "NOT_CONFIGURED", "Integração com o n8n não configurada.", trace, h);
+
+    const out = JSON.stringify({ action: "get-media", organization_id: orgId, user_id: userId, trace_id: trace, payload: { instance, external_message_id: msg.external_message_id }, sent_at: new Date().toISOString() });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    let media: { base64?: string; mimetype?: string | null; file_name?: string | null } | null = null;
+    try {
+      const res = await fetch(`${N8N_BASE_URL.replace(/\/$/, "")}/webhook/crm/get-media`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Metrica-Token": N8N_WEBHOOK_SECRET, "X-Metrica-Signature": await hmac(out), "X-Trace-Id": trace },
+        body: out,
+        signal: controller.signal,
+      });
+      const json = (await res.json().catch(() => null)) as { success?: boolean; data?: typeof media; error?: { code: string; message: string } } | null;
+      if (!res.ok || !json?.success || !json.data?.base64) {
+        await audit(admin, { organization_id: orgId, user_id: userId, action: "get-media", entity: "crm_mensagens", entity_id: messageId, result: "error", trace_id: trace, after_state: { status: res.status, error: json?.error ?? null } });
+        return fail(502, json?.error?.code ?? "MEDIA_UNAVAILABLE", json?.error?.message ?? "Não foi possível baixar a mídia.", trace, h);
+      }
+      media = json.data;
+    } catch (e) {
+      const timeout = (e as Error).name === "AbortError";
+      return fail(504, timeout ? "TIMEOUT" : "UPSTREAM_UNREACHABLE", timeout ? "A mídia demorou para baixar. Tente de novo." : "Servidor de automações indisponível.", trace, h);
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const bytes = decodeBase64(media!.base64!);
+    if (bytes.byteLength > MAX_MEDIA_BYTES) return fail(413, "MEDIA_TOO_LARGE", "Arquivo grande demais para exibir.", trace, h);
+    mime = mime ?? media!.mimetype ?? "application/octet-stream";
+    fileName = fileName ?? media!.file_name ?? null;
+    path = `${orgId}/${msg.conversation_id}/${msg.id}.${extFor(mime, fileName)}`;
+
+    const { error: upErr } = await admin.storage.from(MEDIA_BUCKET).upload(path, bytes, { contentType: mime, upsert: true });
+    if (upErr) return fail(500, "STORAGE_FAILED", "Não foi possível guardar a mídia.", trace, h);
+    await admin.from("crm_mensagens").update({ media_path: path, media_mimetype: mime, media_filename: fileName, media_size: bytes.byteLength }).eq("id", msg.id);
+  }
+
+  const download = msg.message_type === "document" ? (fileName ?? true) : undefined;
+  const { data: signed, error: signErr } = await admin.storage.from(MEDIA_BUCKET).createSignedUrl(path, SIGNED_URL_TTL, download ? { download } : undefined);
+  if (signErr || !signed?.signedUrl) return fail(500, "STORAGE_FAILED", "Não foi possível gerar o link da mídia.", trace, h);
+  return ok({ url: signed.signedUrl, mimetype: mime, file_name: fileName, expires_in: SIGNED_URL_TTL }, h);
 }

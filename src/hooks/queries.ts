@@ -40,6 +40,26 @@ export const useTeam = () => {
   const { ctx, o, enabled } = useOrg();
   return useQuery({ queryKey: qk.team(o), queryFn: () => repo.listTeam(ctx), enabled, staleTime: 60_000 });
 };
+const MEDIA_TYPES = new Set(["image", "audio", "video", "document"]);
+
+/**
+ * Link temporário da mídia de uma mensagem (bucket privado). Na 1ª vez o servidor baixa
+ * o arquivo do WhatsApp; depois só assina. O link vale 1 h; renovamos antes de expirar.
+ */
+export const useMessageMedia = (m: { id: string; message_type: string; media_url?: string | null; media_path?: string | null; external_message_id?: string | null }) => {
+  const { ctx, o, enabled } = useOrg();
+  const wanted = MEDIA_TYPES.has(m.message_type) && !m.media_url && (!!m.media_path || !!m.external_message_id);
+  return useQuery({
+    queryKey: ["media", o, m.id],
+    queryFn: () => repo.getMediaLink(ctx, m.id),
+    enabled: enabled && wanted,
+    staleTime: 50 * 60_000,
+    gcTime: 55 * 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+};
+
 export const useDepartments = () => {
   const { ctx, o, enabled } = useOrg();
   return useQuery({ queryKey: qk.departments(o), queryFn: () => repo.listDepartments(ctx), enabled, staleTime: 60_000 });

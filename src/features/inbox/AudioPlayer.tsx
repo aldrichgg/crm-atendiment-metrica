@@ -38,7 +38,7 @@ export function AudioPlayer({ src, duration, outbound, seed = "x" }: { src: stri
       a.removeEventListener("loadedmetadata", onMeta);
       a.removeEventListener("ended", onEnd);
     };
-  }, []);
+  }, [src]);
 
   const toggle = () => {
     const a = ref.current;

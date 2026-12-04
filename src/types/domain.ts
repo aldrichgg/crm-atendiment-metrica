@@ -160,6 +160,8 @@ export interface Message {
   message_type: MessageType;
   content: string;
   media_url?: string | null;
+  /** Caminho no bucket privado crm-media; o link é gerado sob demanda (get-media). */
+  media_path?: string | null;
   media_mimetype?: string | null;
   media_filename?: string | null;
   media_size?: number | null;

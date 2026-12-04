@@ -35,7 +35,8 @@ export type GatewayAction =
   | "update-agent-status"
   | "check-connection"
   | "sync-contact"
-  | "invite-user";
+  | "invite-user"
+  | "get-media";
 
 const TIMEOUT_MS = 15_000;
 

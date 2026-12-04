@@ -113,6 +113,14 @@ export interface InviteMemberResult {
   invite_link: string | null;
 }
 
+export interface MediaLink {
+  url: string;
+  mimetype: string | null;
+  file_name: string | null;
+  /** Segundos até o link expirar. */
+  expires_in: number;
+}
+
 export interface CrmRepository {
   readonly mode: "live";
 
@@ -133,6 +141,7 @@ export interface CrmRepository {
   listConversations(ctx: Ctx, f: InboxFilters): Promise<{ items: ConversationView[]; counts: Record<InboxTab, number> }>;
   getConversation(ctx: Ctx, id: string): Promise<ConversationView>;
   listMessages(ctx: Ctx, conversationId: string, opts: { before?: string; limit: number }): Promise<{ items: Message[]; hasMore: boolean }>;
+  getMediaLink(ctx: Ctx, messageId: string): Promise<MediaLink>;
   sendMessage(ctx: Ctx, input: SendMessageInput): Promise<Message>;
   addInternalNote(ctx: Ctx, conversationId: string, content: string): Promise<Message>;
   markAsRead(ctx: Ctx, conversationId: string): Promise<void>;

@@ -1,15 +1,13 @@
 import { memo } from "react";
-import { AlertCircle, Check, CheckCheck, Clock, CornerUpLeft, Download, FileText, Forward, Lock, RotateCw, Sparkles, Video } from "lucide-react";
+import { AlertCircle, Check, CheckCheck, Clock, CornerUpLeft, Download, FileText, Forward, ImageOff, Loader2, Lock, RotateCw, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import type { Message } from "@/types/domain";
 import { timeOnly } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Tooltip } from "@/components/ui/primitives";
 import { AgentAvatar } from "@/components/common/UserAvatar";
+import { useMessageMedia } from "@/hooks/queries";
 import { AudioPlayer } from "./AudioPlayer";
-
-/** Mídias privadas devem chegar como URLs assinadas e temporárias do Supabase Storage. */
-const resolveMediaUrl = (url?: string | null): string | null => url || null;
 
 const URL_RE = /(https?:\/\/[^\s]+)/g;
 
@@ -72,16 +70,27 @@ function formatSize(b?: number | null) {
   return b > 1_000_000 ? `${(b / 1_000_000).toFixed(1)} MB` : `${Math.round(b / 1000)} KB`;
 }
 
-function download(m: Message) {
-  const url = resolveMediaUrl(m.media_url);
-  if (!url) {
-    toast.info("Arquivo indisponível.", { description: "A mídia desta mensagem não está armazenada." });
-    return;
-  }
+function download(url: string, filename?: string | null) {
   const a = document.createElement("a");
   a.href = url;
-  a.download = m.media_filename ?? "arquivo";
+  a.download = filename ?? "arquivo";
+  a.rel = "noopener";
   a.click();
+}
+
+/** Mídia que não pôde ser carregada (expirada no WhatsApp, falha de rede…). */
+function MediaFallback({ label, loading, onRetry, light }: { label: string; loading: boolean; onRetry?: () => void; light: boolean }) {
+  return (
+    <div className={cn("mb-1 flex w-[260px] max-w-full items-center gap-2 rounded-[8px] p-3 text-xs", light ? "bg-white/15 text-white/85" : "bg-foreground/5 text-muted-foreground")}>
+      {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImageOff className="h-4 w-4" />}
+      <span className="flex-1">{loading ? `Carregando ${label}…` : `${label[0]!.toUpperCase()}${label.slice(1)} indisponível`}</span>
+      {!loading && onRetry && (
+        <button onClick={onRetry} className="inline-flex items-center gap-1 font-medium hover:underline">
+          <RotateCw className="h-3 w-3" /> Tentar de novo
+        </button>
+      )}
+    </div>
+  );
 }
 
 interface Props {
@@ -94,6 +103,8 @@ interface Props {
 }
 
 export const ChatMessage = memo(function ChatMessage({ m, quoted, grouped, onReply, onOpenImage, onRetry }: Props) {
+  const mediaQ = useMessageMedia(m);
+
   if (m.message_type === "event") {
     return (
       <div className="my-2 flex justify-center px-4">
@@ -122,7 +133,10 @@ export const ChatMessage = memo(function ChatMessage({ m, quoted, grouped, onRep
 
   const out = m.direction === "outbound";
   const ai = m.sender_type === "ai";
-  const media = resolveMediaUrl(m.media_url);
+  // URL pública do provedor (se houver) ou link assinado do bucket privado, gerado sob demanda.
+  const media = m.media_url || mediaQ.data?.url || null;
+  const mediaLoading = mediaQ.isLoading;
+  const retryMedia = () => void mediaQ.refetch();
   const bubble = cn(
     "relative max-w-[min(560px,82%)] rounded-[12px] px-3 py-2 text-[13.5px] leading-relaxed shadow-soft",
     out
@@ -174,27 +188,45 @@ export const ChatMessage = memo(function ChatMessage({ m, quoted, grouped, onRep
               <img src={media} alt={m.media_filename ?? "Imagem"} className="max-h-64 w-full object-cover transition hover:opacity-90" loading="lazy" />
             </button>
           ) : (
-            <div className="mb-1 rounded-[8px] bg-foreground/5 p-6 text-center text-xs text-muted-foreground">Imagem indisponível</div>
+            <MediaFallback label="imagem" loading={mediaLoading} onRetry={retryMedia} light={light} />
           ))}
-        {m.message_type === "video" && (
-          <div className="mb-1 flex items-center gap-2 rounded-[8px] bg-black/20 p-3 text-xs">
-            <Video className="h-4 w-4" />
-            {media ? <video src={media} controls className="max-h-64 rounded" /> : (m.media_filename ?? "Vídeo")}
-          </div>
+        {m.message_type === "video" &&
+          (media ? (
+            <video src={media} controls preload="metadata" className="mb-1 max-h-72 w-[320px] max-w-full rounded-[8px] bg-black" />
+          ) : (
+            <MediaFallback label="vídeo" loading={mediaLoading} onRetry={retryMedia} light={light} />
+          ))}
+        {m.message_type === "audio" && (
+          <>
+            <AudioPlayer src={media} duration={m.media_duration_sec} outbound={light} seed={m.id} />
+            {!media && !mediaLoading && (
+              <button onClick={retryMedia} className={cn("mt-0.5 inline-flex items-center gap-1 text-[11px] hover:underline", light ? "text-white/80" : "text-muted-foreground")}>
+                <RotateCw className="h-3 w-3" /> Áudio indisponível · tentar de novo
+              </button>
+            )}
+          </>
         )}
-        {m.message_type === "audio" && <AudioPlayer src={media} duration={m.media_duration_sec} outbound={light} seed={m.id} />}
         {m.message_type === "document" && (
-          <button onClick={() => download(m)} className={cn("mb-1 flex w-[260px] max-w-full items-center gap-2.5 rounded-[8px] p-2 text-left transition", light ? "bg-white/15 hover:bg-white/20" : "bg-foreground/[0.04] hover:bg-foreground/[0.07]")}>
+          <button
+            onClick={() => {
+              if (media) download(media, m.media_filename);
+              else if (mediaLoading) toast.info("Preparando o arquivo…");
+              else retryMedia();
+            }}
+            className={cn("mb-1 flex w-[260px] max-w-full items-center gap-2.5 rounded-[8px] p-2 text-left transition", light ? "bg-white/15 hover:bg-white/20" : "bg-foreground/[0.04] hover:bg-foreground/[0.07]")}
+          >
             <span className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-[6px]", light ? "bg-white/20" : "bg-primary/10 text-primary dark:text-[#b48af7]")}>
               <FileText className="h-4 w-4" />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[13px] font-medium">{m.media_filename}</span>
-              <span className={cn("text-[11px]", light ? "text-white/70" : "text-muted-foreground")}>
-                {m.media_mimetype?.split("/")[1]?.toUpperCase()} · {formatSize(m.media_size)}
+              <span className="block truncate text-[13px] font-medium">{m.media_filename ?? mediaQ.data?.file_name ?? "Documento"}</span>
+              <span className={cn("block truncate text-[11px]", light ? "text-white/70" : "text-muted-foreground")}>
+                {!media && !mediaLoading && mediaQ.isError
+                  ? "Indisponível · toque para tentar de novo"
+                  : [m.media_mimetype?.split(";")[0]?.split("/")[1]?.toUpperCase(), formatSize(m.media_size)].filter(Boolean).join(" · ")}
               </span>
             </span>
-            <Download className="h-4 w-4 opacity-70" />
+            {mediaLoading ? <Loader2 className="h-4 w-4 animate-spin opacity-70" /> : <Download className="h-4 w-4 opacity-70" />}
           </button>
         )}
 
