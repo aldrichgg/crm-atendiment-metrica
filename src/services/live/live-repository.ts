@@ -216,7 +216,7 @@ export const liveRepository: CrmRepository = {
   },
   mergeContacts: notImplemented("Mesclagem de contatos"),
   async listNotes(ctx, contactId) {
-    return q(db().from("crm_notas").select("*, author:profiles(full_name)").eq("organization_id", org(ctx)).eq("contact_id", contactId).order("created_at", { ascending: false }));
+    return q(db().from("crm_notas").select("*, author:profiles!crm_notas_author_profile_fkey(full_name)").eq("organization_id", org(ctx)).eq("contact_id", contactId).order("created_at", { ascending: false }));
   },
   async addNote(ctx, contactId, content) {
     await q(db().from("crm_notas").insert({ organization_id: org(ctx), contact_id: contactId, content }));
@@ -312,29 +312,26 @@ export const liveRepository: CrmRepository = {
   },
 
   async getPlatformOverview() {
-    // Platform admins enxergam todas as organizações via RLS (is_platform_admin()).
-    const [orgs, members, agents, connections] = await Promise.all([
+    // Organizações e membros: RLS libera tudo para is_platform_admin().
+    // Contagens e conexões: RPC crm_platform_overview (só agregados, valida o super admin no banco).
+    const [orgs, members, stats] = await Promise.all([
       q<Organization[]>(db().from("organizations").select("*").order("name")),
       q<{ id: string; user_id: string; organization_id: string; role: RoleKey; active: boolean; profile: Profile | null }[]>(
-        db().from("organization_members").select("id, user_id, organization_id, role, active, profile:profiles(*)"),
+        db().from("organization_members").select("id, user_id, organization_id, role, active, profile:profiles!organization_members_user_profile_fkey(*)"),
       ),
-      q<{ organization_id: string }[]>(db().from("crm_agentes").select("organization_id")),
-      q<Connection[]>(db().from("crm_conexoes").select("*")),
+      q<{ organization_id: string; agents: number; messages: number; conversations: number; connections: Connection[] }[]>(db().rpc("crm_platform_overview")),
     ]);
-    const count = async (table: string, orgId: string) => {
-      const { count: n } = await db().from(table).select("id", { count: "exact", head: true }).eq("organization_id", orgId);
-      return n ?? 0;
-    };
-    const orgRows = await Promise.all(
-      orgs.map(async (o) => ({
+    const orgRows = orgs.map((o) => {
+      const s = stats.find((x) => x.organization_id === o.id);
+      return {
         ...o,
         users: members.filter((m) => m.organization_id === o.id && m.role !== "superadmin").length,
-        agents: agents.filter((a) => a.organization_id === o.id).length,
-        connections: connections.filter((c) => c.organization_id === o.id),
-        messages: await count("crm_mensagens", o.id),
-        conversations: await count("crm_conversas", o.id),
-      })),
-    );
+        agents: s?.agents ?? 0,
+        connections: s?.connections ?? [],
+        messages: s?.messages ?? 0,
+        conversations: s?.conversations ?? 0,
+      };
+    });
     const users = members
       .filter((m) => m.role !== "superadmin" && m.profile)
       .map((m) => ({ ...m, profile: m.profile!, org: orgs.find((o) => o.id === m.organization_id)?.name ?? "—" }));
