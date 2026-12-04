@@ -207,7 +207,7 @@ npm run dev
 
 | Item | Situação |
 |---|---|
-| Webhooks `transfer`, `assign`, `close`, `reopen`, `mark-as-read`, `update-stage`, follow-ups, `summarize` | O gateway devolve erro até serem criados. A interface mostra a mensagem, sem simular sucesso. |
+| Webhooks `transfer`, `assign`, `close`, `reopen`, `update-stage`, follow-ups, `summarize` | O gateway devolve erro até serem criados. A interface mostra a mensagem, sem simular sucesso. |
 | RPC `crm_dashboard` | O dashboard mostra erro no modo real até ela ser implementada |
 | Envio de mídia | Pendente: upload para o bucket `crm-media` + `sendMedia` |
 | Backfill de `contatos_agente` para `crm_contatos` | Script em [DATABASE.md](DATABASE.md), para rodar manualmente após validação |

@@ -166,6 +166,14 @@ Deno.serve(async (req) => {
     context = { conversation: conv };
   }
 
+  // Marcar como lida: só zera o contador do CRM (não envia confirmação de leitura ao WhatsApp).
+  // A conversa já foi lida COMO o usuário acima; se ele não a enxerga, a resposta foi 404.
+  if (body.action === "mark-as-read") {
+    const { error } = await admin.from("crm_conversas").update({ unread_count: 0 }).eq("id", payload.conversation_id).eq("organization_id", body.organization_id).gt("unread_count", 0);
+    if (error) return fail(500, "UPDATE_FAILED", "Não foi possível marcar como lida.", trace, h);
+    return ok({ conversation_id: payload.conversation_id, unread_count: 0 }, h);
+  }
+
   // 6. Operações de estado transacionais são feitas no banco ANTES do n8n
   if (body.action === "takeover" || body.action === "release-ai") {
     const fn = body.action === "takeover" ? "crm_takeover" : "crm_release_ai";
