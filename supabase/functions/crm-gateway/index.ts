@@ -8,11 +8,27 @@
 // validação de payload, rate limit, idempotência, timeout, rastreamento,
 // registro de falhas. Segredos ficam em `supabase secrets` — nunca no frontend.
 //
-// Status: CONTRATO PROPOSTO. Os webhooks /webhook/crm/* ainda precisam ser
-// criados no n8n (ver docs/API_CONTRACTS.md). Não publicar antes de testar.
+// Executadas aqui: equipe, plataforma, conversas (transferir/encerrar/reabrir),
+// contatos, funil e follow-ups (crm-actions.ts). Vão ao n8n só as que falam com
+// o WhatsApp: send-message, takeover, release-ai, get-media, mark-as-read.
 // ════════════════════════════════════════════════════════════════════
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { decodeBase64 } from "jsr:@std/encoding@1/base64";
+import {
+  createLead,
+  scheduleFollowup,
+  setConversationStatus,
+  transferConversation,
+  updateFollowup,
+  updateLead,
+  updateStage,
+  validateFollowupUpdate,
+  validateLeadUpdate,
+  validateNewFollowup,
+  validateNewLead,
+  validateStage,
+  validateTransfer,
+} from "./crm-actions.ts";
 
 const N8N_BASE_URL = Deno.env.get("N8N_BASE_URL") ?? "";
 const N8N_WEBHOOK_SECRET = Deno.env.get("N8N_WEBHOOK_SECRET") ?? "";
@@ -31,18 +47,19 @@ const ACTIONS: Record<string, { permission: string; path: string; rate: number; 
   "mark-as-read": { permission: "inbox.view", path: "mark-as-read", rate: 120, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
   takeover: { permission: "inbox.takeover", path: "takeover", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
   "release-ai": { permission: "inbox.takeover", path: "release-ai", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
-  transfer: { permission: "inbox.transfer", path: "transfer", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
-  assign: { permission: "inbox.transfer", path: "assign", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
-  "close-conversation": { permission: "inbox.reply", path: "close-conversation", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
-  "reopen-conversation": { permission: "inbox.reply", path: "reopen-conversation", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
-  "create-lead": { permission: "contacts.edit", path: "create-lead", rate: 30, validate: (p) => (typeof p.name === "string" && typeof p.phone === "string" ? null : "payload inválido") },
-  "update-lead": { permission: "contacts.edit", path: "update-lead", rate: 60, validate: (p) => (isUuid(p.contact_id) ? null : "contact_id inválido") },
-  "update-stage": { permission: "crm.edit", path: "update-stage", rate: 60, validate: (p) => (isUuid(p.opportunity_id) && isUuid(p.stage_id) ? null : "payload inválido") },
+  // Conversas, contatos, funil e follow-ups: executadas aqui (crm-actions.ts), sem depender do n8n.
+  transfer: { permission: "inbox.transfer", path: "", rate: 30, validate: validateTransfer },
+  assign: { permission: "inbox.transfer", path: "", rate: 30, validate: validateTransfer },
+  "close-conversation": { permission: "inbox.reply", path: "", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
+  "reopen-conversation": { permission: "inbox.reply", path: "", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
+  "create-lead": { permission: "contacts.edit", path: "", rate: 60, validate: validateNewLead },
+  "update-lead": { permission: "contacts.edit", path: "", rate: 120, validate: validateLeadUpdate },
+  "update-stage": { permission: "crm.edit", path: "", rate: 120, validate: validateStage },
   "register-conversion": { permission: "crm.edit", path: "register-conversion", rate: 20, validate: (p) => (isUuid(p.opportunity_id) ? null : "opportunity_id inválido") },
-  "schedule-followup": { permission: "followups.manage", path: "schedule-followup", rate: 30, validate: (p) => (isUuid(p.contact_id) && typeof p.scheduled_at === "string" ? null : "payload inválido") },
-  "cancel-followup": { permission: "followups.manage", path: "cancel-followup", rate: 30, validate: (p) => (isUuid(p.followup_id) ? null : "followup_id inválido") },
-  "pause-followup": { permission: "followups.manage", path: "pause-followup", rate: 30, validate: (p) => (isUuid(p.followup_id) ? null : "followup_id inválido") },
-  "reschedule-followup": { permission: "followups.manage", path: "reschedule-followup", rate: 30, validate: (p) => (isUuid(p.followup_id) ? null : "followup_id inválido") },
+  "schedule-followup": { permission: "followups.manage", path: "", rate: 30, validate: validateNewFollowup },
+  "cancel-followup": { permission: "followups.manage", path: "", rate: 60, validate: validateFollowupUpdate },
+  "pause-followup": { permission: "followups.manage", path: "", rate: 60, validate: validateFollowupUpdate },
+  "reschedule-followup": { permission: "followups.manage", path: "", rate: 60, validate: validateFollowupUpdate },
   "summarize-conversation": { permission: "inbox.view", path: "summarize-conversation", rate: 10, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
   "update-agent-status": { permission: "agents.manage", path: "update-agent-status", rate: 10, validate: (p) => (isUuid(p.agent_id) ? null : "agent_id inválido") },
   "check-connection": { permission: "integrations.view", path: "check-connection", rate: 10, validate: () => null },
@@ -182,6 +199,19 @@ Deno.serve(async (req) => {
   if (body.action === "transfer-conversations") return await transferConversations(admin, { orgId: body.organization_id!, actorId: u.user.id, payload, trace, h });
   if (body.action === "set-organization-status") return await setOrganizationStatus(admin, { actorId: u.user.id, payload, trace, h });
   if (body.action === "create-organization") return await createOrganization(admin, { actorId: u.user.id, payload, trace, h });
+  // Envio de arquivos ainda não tem rota no servidor de automações: responder claro em vez de 502.
+  if (body.action === "send-media") return fail(501, "NOT_AVAILABLE", "O envio de arquivos e áudios pelo CRM ainda não está disponível. Envie como texto por enquanto.", trace, h);
+
+  const R = { ok, fail };
+  const base = { orgId: body.organization_id!, actorId: u.user.id, payload, trace, h };
+  if (body.action === "create-lead") return await createLead(admin, R, base);
+  if (body.action === "update-lead") return await updateLead(admin, R, base);
+  if (body.action === "update-stage") return await updateStage(admin, userClient, R, base);
+  if (body.action === "schedule-followup") return await scheduleFollowup(admin, R, base);
+  if (body.action === "cancel-followup" || body.action === "pause-followup" || body.action === "reschedule-followup") {
+    const status = body.action === "cancel-followup" ? "cancelled" : body.action === "pause-followup" ? "paused" : payload.status;
+    return await updateFollowup(admin, R, { ...base, payload: { ...payload, status } });
+  }
   if (body.action === "invite-user") {
     return await inviteUser(admin, { orgId: body.organization_id!, actorId: u.user.id, payload, origin: appOrigin(req.headers.get("origin")), trace, h });
   }
@@ -192,7 +222,7 @@ Deno.serve(async (req) => {
     // Lida como o usuário: se o RLS não permitir, a conversa "não existe".
     const { data: conv } = await userClient
       .from("crm_conversas")
-      .select("id, organization_id, contact_id, connection_id, handling_mode, assigned_user_id, status, handling_version, contact:crm_contatos(phone, whatsapp_jid, legacy_contact_reference), connection:crm_conexoes(instance_name)")
+      .select("id, organization_id, contact_id, connection_id, department_id, handling_mode, assigned_user_id, status, handling_version, contact:crm_contatos(phone, whatsapp_jid, legacy_contact_reference), connection:crm_conexoes(instance_name)")
       .eq("id", payload.conversation_id)
       .eq("organization_id", body.organization_id)
       .maybeSingle();
@@ -210,6 +240,13 @@ Deno.serve(async (req) => {
     if (error) return fail(500, "UPDATE_FAILED", "Não foi possível marcar como lida.", trace, h);
     const receipts = await sendReadReceipts(admin, { orgId: body.organization_id!, userId: u.user.id, conv: context.conversation as Json, trace });
     return ok({ conversation_id: payload.conversation_id, unread_count: 0, whatsapp_read: receipts }, h);
+  }
+
+  if (body.action === "transfer" || body.action === "assign") {
+    return await transferConversation(admin, R, { ...base, conv: context.conversation as Json });
+  }
+  if (body.action === "close-conversation" || body.action === "reopen-conversation") {
+    return await setConversationStatus(admin, R, { ...base, conv: context.conversation as Json, close: body.action === "close-conversation" });
   }
 
   // 6. Operações de estado transacionais são feitas no banco ANTES do n8n
