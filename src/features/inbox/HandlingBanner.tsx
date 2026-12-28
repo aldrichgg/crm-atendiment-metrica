@@ -34,9 +34,9 @@ export function HandlingBanner({ conversation: c, assigneeName, team, onRelease,
   return (
     <div className="flex shrink-0 items-center gap-2.5 border-b border-border bg-surface px-3 py-1.5 text-xs" role="status">
       {paused ? <UserCheck className="h-3.5 w-3.5 shrink-0 text-warning" /> : <Bot className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
-      <div className="min-w-0 flex-1">
+      <div className="flex min-w-0 flex-1 flex-wrap gap-x-2">
         <span className="font-medium">{c.handling_mode === "ai" ? "IA ativa" : c.status === "resolved" ? "Atendimento finalizado" : HANDLING_TITLE[c.handling_mode]}</span>
-        {paused && detail && <span className="block truncate text-muted-foreground sm:ml-2 sm:inline">{detail}</span>}
+        {paused && detail && <span className="max-w-full truncate text-muted-foreground" title={detail}>{detail}</span>}
       </div>
       <Popover>
         <PopoverTrigger asChild>
