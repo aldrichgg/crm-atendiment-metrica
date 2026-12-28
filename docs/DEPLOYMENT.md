@@ -30,8 +30,7 @@
 5. **n8n (com autorização):**
    - criar os webhooks `/webhook/crm/*` com validação HMAC;
    - adicionar o nó de ingestão antes do `If1`;
-   - adicionar o nó `crm_can_auto_reply` antes do envio;
-   - sincronizar ON_AGENT / OFF_AGENT.
+   - aplicar `n8n/backups/atendimento-guard.sdr.json` e `n8n/backups/atendimento-guard.especialista.json` (material interno, fora do repositório; exigem a migration `20261228000014`).
 
    Testar tudo em um workflow **duplicado** de staging, nunca no de produção.
 6. **Evolution API:** confirmar a versão instalada, o formato de `messages.upsert` e `messages.update` (acks), o endpoint de mídia e o de QR Code.

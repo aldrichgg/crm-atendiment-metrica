@@ -34,14 +34,14 @@ sequenceDiagram
   N->>N: contatos_agente.agente = recepcionista?
   alt IA ativa
     N->>N: RECEPCIONISTA gera resposta
-    N->>DB: crm_can_auto_reply() — re-checagem imediata
-    N->>E: Enviar texto (somente se true)
+    N->>DB: crm_authorize_ai_send() antes de cada mensagem
+    N->>E: Enviar texto (somente se allowed = true)
     N->>DB: crm_ingest_message (sender_type=ai)
   else IA desligada
     N-->>UI: conversa aguarda atendente
   end
   UI->>DB: crm-gateway takeover → crm_takeover() (FOR UPDATE)
-  DB->>N: /webhook/crm/takeover → OFF_AGENT (contatos_agente.agente='off')
+  DB->>DB: mesma transação: contatos_agente.agente='off', follow-ups pausados
   UI->>N: crm-gateway send-message (JWT → HMAC)
   N->>E: envio
   E->>N: messages.update (ack)
@@ -63,7 +63,8 @@ Esses domínios ficam em lugares separados no banco:
 ## Concorrência IA × humano
 
 1. `crm_takeover` trava a conversa (`SELECT ... FOR UPDATE`), muda o modo para `human`, incrementa `handling_version` e pausa os follow-ups automáticos, tudo na mesma transação.
-2. O n8n chama `crm_can_auto_reply(org, phone, version)` **imediatamente antes** do nó "Enviar texto". Se o modo ou a versão mudou enquanto a IA processava (por exemplo, com mensagens agrupadas no Redis), a resposta é descartada.
+2. Toda mudança de modo incrementa `handling_epoch`, e cada mensagem recebida guarda o epoch em que chegou. O n8n chama `crm_authorize_ai_send` **imediatamente antes** de cada envio (respostas e follow-ups). A função trava a conversa e recusa se o modo não for `ai` ou se a mensagem que originou a resposta for de outro epoch. Assim, uma resposta antiga não sai nem depois de reativar a IA. Sem autorização explícita (inclusive em erro), nada é enviado.
+   Limite: mensagem já entregue ao WhatsApp antes do clique em "Assumir" não pode ser recolhida.
 3. O gateway recusa envio humano quando a conversa está com a IA (`AI_ACTIVE`). A interface exige "Assumir atendimento" antes de responder.
 
 ## Estrutura de pastas

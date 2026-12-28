@@ -164,14 +164,14 @@ Estrutura confirmada no workflow `7Gdn4V70hWM3jzGB`:
 ANTES:   LOOP_SLIT (saída "loop") ──────────────────────────────────────────────────▶ Enviar texto
 DEPOIS:  LOOP_SLIT (saída "loop") ─▶ CRM: IA pode responder? ─▶ CRM: IA liberada?
                                                                    ├─ true  ─▶ CRM: restaurar dados ─▶ Enviar texto
-                                                                   └─ false ─▶ LOOP_SLIT   (pula o envio e segue o loop)
+                                                                   └─ false ─▶ (fim: descarta o restante da resposta)
 ```
 
-A ligação `false → LOOP_SLIT` precisa ser feita à mão: o n8n descarta ligações para nós de fora do trecho colado.
+Não ligue a saída `false` a nada. As mudanças completas (envio, follow-up, script e encaminhamento) estão em `n8n/backups/atendimento-guard.sdr.json` e `n8n/backups/atendimento-guard.especialista.json` (material interno, fora do repositório).
 
 **Nó 3 — CRM: registrar resposta da IA.** Cole [n8n/no-3-registrar-resposta-ia.json](../n8n/no-3-registrar-resposta-ia.json) e ligue **Enviar texto → CRM: registrar resposta da IA**, em paralelo à ligação existente `Enviar texto → WAIT_SPLIT`.
 
-Os três nós usam `onError: continue`. Se o CRM estiver fora do ar, o agente segue funcionando exatamente como hoje.
+Os nós 1 e 3 não interrompem o fluxo em caso de erro. O nó 2 é o contrário: se o CRM não responder após 3 tentativas, a IA **não envia**, para nunca falar por cima de um atendente.
 
 ## Passo 8 — Ligar o frontend no modo real
 

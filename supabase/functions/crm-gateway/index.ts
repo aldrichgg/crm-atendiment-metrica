@@ -8,9 +8,9 @@
 // validação de payload, rate limit, idempotência, timeout, rastreamento,
 // registro de falhas. Segredos ficam em `supabase secrets` — nunca no frontend.
 //
-// Executadas aqui: equipe, plataforma, conversas (transferir/encerrar/reabrir),
-// contatos, funil e follow-ups (crm-actions.ts). Vão ao n8n só as que falam com
-// o WhatsApp: send-message, takeover, release-ai, get-media, mark-as-read.
+// Executadas aqui: equipe, plataforma, conversas (assumir/devolver à IA/transferir/
+// encerrar/reabrir), contatos, funil e follow-ups (crm-actions.ts). Vão ao n8n só as
+// que falam com o WhatsApp: send-message, get-media, mark-as-read.
 // ════════════════════════════════════════════════════════════════════
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { decodeBase64 } from "jsr:@std/encoding@1/base64";
@@ -46,8 +46,8 @@ const ACTIONS: Record<string, { permission: string; path: string; rate: number; 
   // Anexos e áudios usam o mesmo webhook do texto; o arquivo já está no Storage (enviado pelo navegador).
   "send-media": { permission: "inbox.reply", path: "send-message", rate: 30, validate: validateMedia },
   "mark-as-read": { permission: "inbox.view", path: "mark-as-read", rate: 120, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
-  takeover: { permission: "inbox.takeover", path: "takeover", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
-  "release-ai": { permission: "inbox.takeover", path: "release-ai", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
+  takeover: { permission: "inbox.takeover", path: "", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
+  "release-ai": { permission: "inbox.takeover", path: "", rate: 30, validate: (p) => (isUuid(p.conversation_id) ? null : "conversation_id inválido") },
   // Conversas, contatos, funil e follow-ups: executadas aqui (crm-actions.ts), sem depender do n8n.
   transfer: { permission: "inbox.transfer", path: "", rate: 30, validate: validateTransfer },
   assign: { permission: "inbox.transfer", path: "", rate: 30, validate: validateTransfer },
@@ -265,11 +265,14 @@ Deno.serve(async (req) => {
     return await setConversationStatus(admin, R, { ...base, conv: context.conversation as Json, close: body.action === "close-conversation" });
   }
 
-  // 6. Operações de estado transacionais são feitas no banco ANTES do n8n
+  // 6. Assumir / devolver à IA: transação única no banco, sem chamada externa
   if (body.action === "takeover" || body.action === "release-ai") {
     const fn = body.action === "takeover" ? "crm_takeover" : "crm_release_ai";
     const { error } = await userClient.rpc(fn, { p_conversation: payload.conversation_id, p_trace: trace });
     if (error) return fail(409, error.message.includes("NO_AGENT") ? "NO_AGENT" : "STATE_CONFLICT", "Não foi possível alterar o atendimento.", trace, h);
+    // O banco já desligou/religou o agente na mesma transação (gatilho crm_handling_effects):
+    // a troca vale mesmo com o servidor de automações fora do ar.
+    return ok({ conversation_id: payload.conversation_id, handling_mode: body.action === "takeover" ? "human" : "ai" }, h);
   }
 
   // Anexo: o arquivo precisa estar na pasta de envios da própria organização.

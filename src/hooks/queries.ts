@@ -18,6 +18,8 @@ export const qk = {
   integrations: (o: string) => ["integrations", o] as const,
   conversations: (o: string, f?: InboxFilters) => (f ? (["conversations", o, f] as const) : (["conversations", o] as const)),
   conversation: (o: string, id: string) => ["conversation", o, id] as const,
+  // Prefixo "conversation": o Realtime de conversas também atualiza o histórico.
+  handlingEvents: (o: string, id: string) => ["conversation", o, id, "handling"] as const,
   messages: (o: string, id: string) => ["messages", o, id] as const,
   contacts: (o: string, q?: ContactQuery) => (q ? (["contacts", o, q] as const) : (["contacts", o] as const)),
   contact: (o: string, id: string) => ["contact", o, id] as const,

@@ -179,12 +179,13 @@ export async function transferConversation(admin: SupabaseClient, r: Reply, a: {
   const depName = toDep ? await departmentName(admin, orgId, toDep) : null;
   if (toDep && !depName) return r.fail(422, "INVALID_TARGET", "Departamento não encontrado.", trace, h);
 
-  // Com a IA ativa, ela continua atendendo; o responsável fica registrado para quando alguém assumir.
-  const mode = conv.handling_mode === "ai" ? "ai" : toUser ? "human" : "unassigned";
+  // Transferir é passar para a equipe: com atendente ou na fila, a IA para de responder.
+  // Só "Devolver à IA" a reativa.
+  const mode = toUser ? "human" : "unassigned";
   const next = { assigned_user_id: toUser, department_id: toDep ?? conv.department_id ?? null, handling_mode: mode };
   const { data, error } = await admin
     .from("crm_conversas")
-    .update({ ...next, handling_version: Number(conv.handling_version) + 1 })
+    .update({ ...next, agent_id: null, handling_version: Number(conv.handling_version) + 1 })
     .eq("organization_id", orgId)
     .eq("id", conv.id)
     .eq("handling_version", conv.handling_version)

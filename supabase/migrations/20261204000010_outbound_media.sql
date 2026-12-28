@@ -7,7 +7,7 @@
 
 drop function if exists public.crm_outbound_prepare(uuid, uuid, uuid, uuid, text, text, uuid);
 
-create function public.crm_outbound_prepare(
+create or replace function public.crm_outbound_prepare(
   p_org uuid, p_conversation uuid, p_user uuid, p_client_message_id uuid,
   p_type text, p_content text, p_quoted uuid default null, p_media jsonb default null
 )

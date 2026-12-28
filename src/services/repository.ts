@@ -30,6 +30,7 @@ import type {
   Tag,
   Task,
   TeamMember,
+  HandlingEvent,
 } from "@/types/domain";
 import type { DashboardData, DashboardFilters, DateRange } from "./analytics";
 
@@ -196,6 +197,7 @@ export interface CrmRepository {
   sendMessage(ctx: Ctx, input: SendMessageInput): Promise<Message>;
   addInternalNote(ctx: Ctx, conversationId: string, content: string): Promise<Message>;
   markAsRead(ctx: Ctx, conversationId: string): Promise<void>;
+  listHandlingEvents(ctx: Ctx, conversationId: string): Promise<HandlingEvent[]>;
   takeover(ctx: Ctx, conversationId: string): Promise<void>;
   releaseToAi(ctx: Ctx, conversationId: string): Promise<void>;
   transfer(ctx: Ctx, conversationId: string, target: { userId?: string | null; departmentId?: string | null }): Promise<void>;

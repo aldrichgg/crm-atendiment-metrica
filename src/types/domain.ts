@@ -141,6 +141,17 @@ export interface Conversation {
   created_at: ISODate;
 }
 
+/** Mudança de responsabilidade do atendimento (IA ⇄ humano). */
+export interface HandlingEvent {
+  id: UUID;
+  type: string;
+  actor_type: "user" | "ai" | "system";
+  actor_id?: UUID | null;
+  from_state?: { handling_mode?: HandlingMode; assigned_user_id?: UUID | null } | null;
+  to_state?: { handling_mode?: HandlingMode; assigned_user_id?: UUID | null } | null;
+  created_at: ISODate;
+}
+
 export type MessageDirection = "inbound" | "outbound";
 export type SenderType = "contact" | "ai" | "human" | "system";
 export type MessageType = "text" | "image" | "audio" | "video" | "document" | "note" | "event";

@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { ChatMessage } from "./ChatMessage";
 import { ConversationHeader } from "./ConversationHeader";
 import { MessageComposer } from "./MessageComposer";
+import { HandlingBanner } from "./HandlingBanner";
 
 type Page = { items: Message[]; hasMore: boolean };
 const PAGE = 30;
@@ -188,6 +189,8 @@ export function ChatPanel({ conversationId, onBack, detailsOpen, onToggleDetails
         }}
         pending={{ takeover: takeover.isPending, release: release.isPending }}
       />
+
+      <HandlingBanner conversation={c} assigneeName={assigneeName} team={team.data ?? []} onRelease={() => release.mutateAsync(undefined)} releasePending={release.isPending} />
 
       <div className="relative min-h-0 flex-1">
         <div

@@ -61,7 +61,6 @@ export function ConversationHeader({ c, assigneeName, onBack, onToggleDetails, d
           <span className="hidden min-w-0 items-center gap-1.5 md:flex">
             ·
             <HandlingBadge mode={c.handling_mode} assigneeName={assigneeName} />
-            {c.handling_mode === "human" && <span className="hidden text-[11px] 2xl:inline">IA pausada</span>}
           </span>
         </div>
       </div>

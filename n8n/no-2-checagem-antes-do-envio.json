@@ -18,21 +18,19 @@
       "onError": "continueRegularOutput",
       "parameters": {
         "method": "POST",
-        "url": "__SUPABASE_URL__/rest/v1/rpc/crm_can_auto_reply_by_instance",
+        "url": "__SUPABASE_URL__/rest/v1/rpc/crm_authorize_ai_send",
         "authentication": "predefinedCredentialType",
         "nodeCredentialType": "supabaseApi",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ p_instance: $('PARSE').item.json.body.instance, p_phone: $('SET_VARIAVEIS').item.json.user.number }) }}",
+        "jsonBody": "={{ JSON.stringify({ p_instance: $('PARSE').item.json.body.instance, p_phone: $('SET_VARIAVEIS').item.json.user.number, p_trigger_id: $('SET_VARIAVEIS').item.json.message.id, p_kind: 'reply', p_content: $json.output, p_execution: String($execution.id) }) }}",
         "options": {
-          "timeout": 5000,
-          "response": {
-            "response": {
-              "responseFormat": "text"
-            }
-          }
+          "timeout": 5000
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 500
     },
     {
       "id": "3b5de312-6ac4-4c71-9dd0-dd456500f420",
@@ -52,8 +50,8 @@
           },
           "conditions": [
             {
-              "id": "9f3cd49c-ece1-4b02-9faa-7b0fff553ade",
-              "leftValue": "={{ $json.data === 'false' ? false : true }}",
+              "id": "6f0c2c4e-1b7a-4c55-9a51-3c1d2e0b9a10",
+              "leftValue": "={{ $json.allowed === true }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -78,7 +76,7 @@
       ],
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "// Devolve o item original do LOOP_SLIT (o \"Enviar texto\" lê $json.output dele).\nreturn { json: $('LOOP_SLIT').item.json };"
+        "jsCode": "// Item original do LOOP_SLIT com o texto autorizado pelo CRM (sem contatos externos).\nconst item = $('LOOP_SLIT').item.json;\nreturn { json: { ...item, output: $json.content ?? item.output } };"
       }
     }
   ],

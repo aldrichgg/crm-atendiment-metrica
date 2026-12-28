@@ -90,8 +90,7 @@ Cada fluxo responde no mesmo envelope `{ success, data, error }`.
 | Webhook | Comportamento esperado no n8n |
 |---|---|
 | `send-message` | 1. Insere `crm_mensagens` (`pending`, com `client_message_id`; o conflito garante idempotência). 2. Envia pela Evolution API (endpoint confirmado na versão instalada). 3. Grava o `external_message_id` e marca `sent`. Em erro, marca `failed` com o motivo. |
-| `takeover` | O estado já foi trocado pelo `crm_takeover`. Aplicar a lógica do **OFF_AGENT**: `contatos_agente.agente = 'off'` para o `user_number`. |
-| `release-ai` | Aplicar a lógica do **ON_AGENT**: `contatos_agente.agente = 'recepcionista'`. |
+| `takeover` / `release-ai` | Não são mais chamados. O gateway muda o estado no banco e `contatos_agente.agente` é atualizado na mesma transação. |
 | `update-stage` | Chamar `crm_move_opportunity` e, se a etapa tiver `automation_hook`, disparar a automação correspondente. |
 | `register-conversion` | Disparar o fluxo da Meta CAPI com um `event_id` determinístico (`opportunity_id`), para não duplicar o evento. |
 | `schedule-followup` e demais | Manter `follow_up` (legado) e `crm_followups` coerentes, com o legado lido pelos nós CREATE_FOLLOWUP / GET_FOLLOWUP / UPDATE_FOLLOWP. |
@@ -106,8 +105,9 @@ Cada fluxo responde no mesmo envelope `{ success, data, error }`.
 - O `If1` continua impedindo que essas mensagens disparem o agente, então não há loop.
 - A deduplicação por `(organization_id, connection_id, external_message_id)` torna seguro receber o mesmo evento mais de uma vez.
 - `messages.update` (acks) → atualizar o `status` / `delivered_at` / `read_at` da mensagem com aquele `external_message_id`. **Validar o formato do evento na versão instalada da Evolution API antes de implementar.**
-- Antes de "Enviar texto" / "Enviar texto1": nó que chama `crm_can_auto_reply(org, phone)`. Se o retorno for `false`, encerrar o ramo sem enviar.
-- Quando o contato ainda não existe nas tabelas `crm_*`, `crm_can_auto_reply` retorna `true`. Assim, o comportamento legado (decidido por `contatos_agente`) é preservado até a migração.
+- Antes de "Enviar texto" / "Enviar texto1": nó que chama `crm_authorize_ai_send(p_instance, p_phone, p_trigger_id, p_kind, p_content, p_execution)`, com `p_kind` `reply` ou `followup`. Só envia se `allowed` for exatamente `true`; em erro ou sem resposta, não envia. O texto enviado é o `content` devolvido (contatos externos são removidos).
+- Motivos de bloqueio (`reason`): `human_active`, `ai_paused`, `stale_execution`, `conversation_closed`. Cada bloqueio vai para `crm_auditoria` (`ai-send-blocked`).
+- Encaminhar ao especialista chama `crm_ai_handoff(p_instance, p_phone, p_trigger_id, p_summary, p_location, p_execution)`: pausa a IA e passa a mesma conversa ao responsável ou à fila.
 
 ## 4. Meta Conversion API (futuro)
 

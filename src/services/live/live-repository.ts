@@ -6,7 +6,7 @@
  * interface exibe o erro em vez de simular (docs/DEPLOYMENT.md).
  */
 import { GatewayError } from "@/types/api";
-import type { Agent, Automation, Connection, Contact, Department, Conversation, Message, Note, Organization, Profile, RoleKey, Stage } from "@/types/domain";
+import type { Agent, Automation, Connection, Contact, Department, Conversation, HandlingEvent, Message, Note, Organization, Profile, RoleKey, Stage } from "@/types/domain";
 import type { BusinessHours, ContactListItem, CrmRepository, Ctx, ConversationView, InviteMemberResult, MediaLink } from "../repository";
 import { computeDashboard } from "../analytics";
 import { callGateway } from "./gateway";
@@ -343,6 +343,18 @@ export const liveRepository: CrmRepository = {
   },
   async markAsRead(ctx, conversationId) {
     await callGateway("mark-as-read", { conversation_id: conversationId }, org(ctx));
+  },
+  async listHandlingEvents(ctx, conversationId) {
+    return q<HandlingEvent[]>(
+      db()
+        .from("crm_eventos_atendimento")
+        .select("id, type, actor_type, actor_id, from_state, to_state, created_at")
+        .eq("organization_id", org(ctx))
+        .eq("conversation_id", conversationId)
+        .in("type", ["takeover", "release_ai", "transfer", "ai_handoff"])
+        .order("created_at", { ascending: false })
+        .limit(50),
+    );
   },
   async takeover(ctx, conversationId) {
     await callGateway("takeover", { conversation_id: conversationId }, org(ctx));

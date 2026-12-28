@@ -43,6 +43,7 @@ Todas as tabelas novas usam o prefixo `crm_`, mais as tabelas multiempresa (`org
 | `20261202000003_crm.sql` | Pipelines, etapas, oportunidades, etiquetas, notas, tarefas, atividades e campos personalizados. |
 | `20261202000004_automacao_admin.sql` | Automações, execuções, `crm_followups`, integrações (sem segredos), configurações, auditoria, webhook events, rate limit, Realtime e bucket privado `crm-media`. |
 | `20261202000005_rpc.sql` | Funções transacionais: `crm_takeover`, `crm_release_ai`, `crm_can_auto_reply`, `crm_ingest_message`, `crm_move_opportunity`, `crm_add_internal_note`, `crm_inbox_counts`, `crm_rate_hit` e a view `v_team_members`. |
+| `20261228000014_atendimento_guard.sql` | Trava da IA: `handling_epoch`, `crm_authorize_ai_send`, `crm_ai_handoff`, efeitos da troca de modo na mesma transação e retirada de contatos externos do texto da IA. |
 
 Todas as migrations são idempotentes (`IF NOT EXISTS`, `ON CONFLICT DO NOTHING`, `DROP POLICY IF EXISTS`). **Nenhuma foi executada.**
 
@@ -53,7 +54,7 @@ Pendente: a RPC `crm_dashboard` deve ser implementada seguindo [METRICAS.md](MET
 | Legado | Metrica CRM | Vínculo |
 |---|---|---|
 | `contatos_agente.user_number` | `crm_contatos.legacy_contact_reference` (e `phone`) | Por valor normalizado. **Sem FK** até a chave real ser confirmada. |
-| `contatos_agente.agente` (`recepcionista` / `off`) | `crm_contatos.ai_enabled` + `crm_conversas.handling_mode` | O n8n mantém os dois coerentes (ON_AGENT / OFF_AGENT), acionado por takeover e release. |
+| `contatos_agente.agente` (`recepcionista` / `off`) | `crm_contatos.ai_enabled` + `crm_conversas.handling_mode` | O banco mantém os dois coerentes na mesma transação da troca de modo. |
 | `follow_up` | `crm_followups.legacy_followup_reference` | O CRM lê e controla. O agendamento e a execução continuam no n8n. |
 | Memória PostgreSQL | — | **Não** é fonte do histórico do CRM. O histórico vem de `crm_mensagens`. |
 
